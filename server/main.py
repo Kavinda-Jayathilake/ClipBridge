@@ -26,24 +26,39 @@ def post_text(item: TextIn):
 def latest_text():
     return dict(state)
 
-
 PAGE = """<!doctype html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ClipBridge</title></head>
 <body style="font-family:sans-serif;margin:1rem">
 <h2>ClipBridge</h2>
-<textarea id="t" rows="12" style="width:100%;font-size:1.1rem" readonly></textarea>
-<p><button onclick="copyIt()" style="font-size:1.2rem;padding:.5rem 1rem">Copy</button></p>
+<textarea id="t" rows="12" style="width:100%;font-size:1.1rem"></textarea>
+<p>
+<button onclick="sendIt()" style="font-size:1.2rem;padding:.5rem 1rem">Send to laptop</button>
+<button onclick="copyIt()" style="font-size:1.2rem;padding:.5rem 1rem">Copy</button>
+</p>
 <script>
 let last = -1;
 async function poll() {
   try {
     const r = await fetch('/api/v1/text/latest');
     const d = await r.json();
-    if (d.seq !== last) { last = d.seq; document.getElementById('t').value = d.text; }
+    const box = document.getElementById('t');
+    if (d.seq !== last && document.activeElement !== box) {
+      last = d.seq;
+      box.value = d.text;
+    }
   } catch (e) {}
   setTimeout(poll, 1500);
+}
+async function sendIt() {
+  const box = document.getElementById('t');
+  if (!box.value.trim()) return;
+  await fetch('/api/v1/text', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({text: box.value})
+  });
 }
 function copyIt() {
   const t = document.getElementById('t');
@@ -56,7 +71,6 @@ function copyIt() {
 }
 poll();
 </script></body></html>"""
-
 
 @app.get("/", response_class=HTMLResponse)
 def index():
