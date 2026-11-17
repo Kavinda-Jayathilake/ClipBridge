@@ -1,12 +1,13 @@
 # ClipBridge — Design
 
-**Design document version:** 1.1 (supersedes the original 1.0 PDF baseline)  
+**Version:** 0.2.0 (same number as the software; see `CHANGELOG.md`)  
 **Date:** 17 November 2026  
-**Matches software version:** 0.1.0 (see `CHANGELOG.md`)  
 **Repository status:** private
 
 > Guiding rule: *first do it, then do it right, then make it better.*
 > Build one small step at a time. Every step must work before the next one starts.
+
+> Version rule: this document and the software always share one version number. When a step is released, bump both and add an entry to `CHANGELOG.md` and to section 11 below.
 
 ---
 
@@ -20,7 +21,7 @@ ClipBridge copies text on one device and makes it available on another device on
 
 ---
 
-## 2. Current scope (v0.1.0)
+## 2. Current scope (v0.2.0)
 
 | Included | Not included yet |
 |---|---|
@@ -32,6 +33,7 @@ ClipBridge copies text on one device and makes it available on another device on
 | Plain HTTP on the local network | TLS, pairing, authentication |
 | Hyprland / Wayland laptop | X11, Windows, macOS |
 | Manual server IP entry | Automatic discovery (mDNS) |
+| systemd user services (start/stop/restart) | Config file for settings |
 
 ---
 
@@ -61,23 +63,30 @@ Flow: the user copies text on the laptop → `wl-paste --watch` notices the chan
 - Keeps one record in memory: `{"seq": int, "text": str}`.
 - `seq` increases by one only when the text actually changes (avoids duplicate updates).
 - Rejects text longer than `MAX_CHARS` (100,000 characters) with HTTP 413.
-- State is lost when the server stops (accepted for v0.1).
+- State is lost when the server stops (accepted for now).
 
 ### 4.2 Laptop client — `client/post.py`
 - Reads the new clipboard text from standard input.
 - Ignores empty text.
 - Sends it to the server using only Python's standard library (`urllib`), so it needs no virtual environment.
 - On failure, prints a message to stderr and exits without crashing.
-- Started by: `wl-paste --type text --watch python ~/clipbridge/client/post.py`
+- Started by the `clipbridge-watcher` service (see 4.4), which runs: `wl-paste --type text --watch python ~/clipbridge/client/post.py`
 
 ### 4.3 Tablet page — served by the server at `/`
 - A single HTML page with a read-only text box and a Copy button.
 - JavaScript polls `/api/v1/text/latest` every 1.5 seconds and updates the box when `seq` changes.
 - Copy uses the modern clipboard API when available (HTTPS only) and falls back to `document.execCommand('copy')`, which works over plain HTTP.
 
+### 4.4 Services — `systemd/`
+- `clipbridge-server.service` runs the FastAPI server with the venv's uvicorn on `0.0.0.0:8000`; restarts on failure.
+- `clipbridge-watcher.service` runs `wl-paste --type text --watch` with `client/post.py`; always restarts, so it recovers if it starts before the Wayland session is ready.
+- Both are user services (`systemctl --user ...`) installed from `~/.config/systemd/user/`, enabled at login.
+- Wayland variables are passed to systemd with `dbus-update-activation-environment` in the Hyprland config.
+- Manual control: `start`, `stop`, `restart`, `status`; logs with `journalctl --user -u <service> -f`.
+
 ---
 
-## 5. API (v0.1.0)
+## 5. API (v0.2.0)
 
 | Method | Path | Purpose | Response |
 |---|---|---|---|
@@ -95,12 +104,14 @@ The `/api/v1/` prefix is kept so the API can change later without breaking old c
 |---|---|
 | Central server on the laptop | One place decides what the latest item is; simple for 2+ devices. |
 | Python + FastAPI | Quick to build, easy to read, runs on Linux and Windows. |
-| Browser page instead of an Android app for v0.1 | Reaches a working result fast and avoids Android's background clipboard limits for now. |
+| Browser page instead of an Android app for now | Reaches a working result fast and avoids Android's background clipboard limits. |
 | Polling instead of WebSockets | Simplest thing that works; replace when needed. |
 | `wl-paste --watch` for clipboard detection | Built into `wl-clipboard`; no custom Wayland code needed. |
 | Clipboard code kept in its own client script | Other platforms (Windows, X11) can get their own adapter later without touching the server. |
-| Server keeps state in memory | Smallest possible v0.1; persistence comes in a later step. |
+| Server keeps state in memory | Smallest possible first version; persistence comes in a later step. |
 | Version history in `CHANGELOG.md`, reasons in `DESIGN.md` | Changelog says *what* changed; this file says *why*. |
+| One version number for software and design document | Avoids confusion; both are bumped together at each release. |
+| systemd user services | Manual start/stop/restart, automatic restart on crash, and logs through journalctl. |
 
 ---
 
@@ -111,7 +122,7 @@ The `/api/v1/` prefix is kept so the API can change later without breaking old c
 
 ---
 
-## 8. Known limitations and risks (v0.1.0)
+## 8. Known limitations and risks (v0.2.0)
 
 - **No authentication or encryption.** Anyone on the same hotspot who knows the address can read or post clipboard text. Acceptable only for a private test on a trusted network. Do not copy passwords or secrets while it is running. Fixed in the security step.
 - **Everything copied is sent**, with no filtering.
@@ -120,24 +131,26 @@ The `/api/v1/` prefix is kept so the API can change later without breaking old c
 - **Hyprland / Wayland only** for the laptop client.
 - **If the laptop sleeps or the server stops,** syncing stops.
 - **Other hotspots may block device-to-device traffic.** The current phone does not.
+- **The server now starts at every login** and listens on all networks you join, with no authentication. Stop it with `systemctl --user stop clipbridge-server` on untrusted Wi-Fi.
 
 ---
 
 ## 9. Roadmap (one step at a time)
 
-Each step ends with a working system and a new `CHANGELOG.md` entry.
+Each step ends with a working system, a new version number, and a new `CHANGELOG.md` entry. The step number is the version number.
 
-| Step | Goal | Notes |
+| Version | Goal | Notes |
 |---|---|---|
-| 0.2 — do it right | Auto-start server and watcher with Hyprland (`exec-once`); server address in a config/env value instead of hardcoded; `.gitignore` | No new features. |
-| 0.3 | Tablet → laptop | Laptop writes incoming text with `wl-copy`; add loop prevention so a received item is not re-sent. |
-| 0.4 | History | Keep the last N items; store in SQLite so history survives restarts. |
-| 0.5 | WebSockets | Replace polling with push notifications. |
-| 0.6 | Basic security | Pairing token, authentication, restrict who can connect, then TLS. |
-| 0.7 | Images | MIME-aware binary transfer, size limits, file cleanup. |
-| 0.8 | Android app (Kotlin) | Replace the browser page; test against Android background clipboard rules. |
-| 0.9 | Cross-platform | Windows clipboard adapter, mDNS discovery, workaround for hotspots that isolate devices. |
-| 1.0 | Public release | README, licence, install instructions. |
+| 0.1.0 ✅ | First working version | Text from laptop to tablet web page. |
+| 0.2.0 ✅ | systemd user services (start/stop/restart, auto-start at login) | Done. Still to do in a later step: server address in a config value instead of hardcoded. |
+| 0.3.0 | Tablet → laptop | Laptop writes incoming text with `wl-copy`; add loop prevention so a received item is not re-sent. |
+| 0.4.0 | History | Keep the last N items; store in SQLite so history survives restarts. |
+| 0.5.0 | WebSockets | Replace polling with push notifications. |
+| 0.6.0 | Basic security | Pairing token, authentication, restrict who can connect, then TLS. |
+| 0.7.0 | Images | MIME-aware binary transfer, size limits, file cleanup. |
+| 0.8.0 | Android app (Kotlin) | Replace the browser page; test against Android background clipboard rules. |
+| 0.9.0 | Cross-platform | Windows clipboard adapter, mDNS discovery, workaround for hotspots that isolate devices. |
+| 1.0.0 | Public release | README, licence, install instructions. |
 
 ---
 
@@ -154,16 +167,24 @@ Each step ends with a working system and a new `CHANGELOG.md` entry.
 
 ## 11. Change record
 
-### 1.1 — 17 Nov 2026
-- **Decision changed:** project scope and order of work.
-- **Previous decision:** the 1.0 baseline planned a full system first (SQLite, history, TLS, pairing, images, Android client) built in eight phases.
-- **New decision:** start with a minimal working v0.1: text only, laptop → tablet, in-memory latest item, browser page on the tablet, polling. Add one capability per step (section 9).
-- **Reason:** get something that solves the real problem quickly, then improve it safely. The hotspot test passed, so the laptop-server design is valid.
-- **Impact:** simplified API (`/api/v1/text`, `/api/v1/text/latest`); the original `events` and `history` routes become future targets; Android app moved later.
-- **Compatibility:** none needed; v0.1.0 has no stored data and no other clients.
+### 0.2.0 — 17 Nov 2026
+- **Decision changed:** how the server and watcher are started.
+- **Previous decision:** start them manually, with `exec-once` in the Hyprland config considered.
+- **New decision:** run both as systemd user services.
+- **Reason:** gives manual start/stop/restart, automatic restart on failure, and logs.
+- **Impact:** new `systemd/` folder with two unit files; Wayland environment passed to systemd; no API or data changes.
+- **Compatibility:** none needed; no stored data or other clients.
 - **Status:** implemented.
 
-### 1.0 — 16 Nov 2026
-- Original design baseline (PDF): centralized local server, three clients, text and images, 50-item history, all-content default. Superseded in scope by 1.1; its long-term ideas remain in the roadmap.
+### 0.1.0 — 17 Nov 2026
+- **Decision:** start with a minimal working version instead of building the full original plan first.
+- **Scope:** text only, laptop → tablet, in-memory latest item, browser page on the tablet, polling. Add one capability per step (section 9).
+- **Previous plan:** the original design (a PDF written 16 Nov 2026) planned a full system first: SQLite, history, TLS, pairing, images, an Android client, built in eight phases. Its long-term ideas remain in the roadmap.
+- **Reason:** get something that solves the real problem quickly, then improve it safely. The hotspot test passed, so the laptop-server design is valid.
+- **Impact:** simplified API (`/api/v1/text`, `/api/v1/text/latest`); the originally planned `events` and `history` routes become future targets; Android app moved later.
+- **Compatibility:** none needed; no stored data and no other clients.
+- **Status:** implemented.
 
 ---
+
+*How to update this file:* when a decision changes, bump the version (together with the software), update the affected sections, and add a new entry at the top of section 11. Never silently rewrite a past decision.
