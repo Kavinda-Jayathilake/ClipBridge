@@ -9,7 +9,8 @@ from pathlib import Path
 from anyio import from_thread
 from fastapi import FastAPI, HTTPException, WebSocket
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from auth import PairingError, init_auth_tables, redeem_pairing_code
 
 MAX_CHARS = 100_000      # largest accepted text
 MAX_HISTORY = 50         # items kept
@@ -51,6 +52,7 @@ def get_latest(conn):
 
 
 init_db()
+init_auth_tables()
 
 
 async def broadcast(seq: int):
@@ -65,6 +67,17 @@ async def broadcast(seq: int):
 class TextIn(BaseModel):
     text: str
 
+class PairIn(BaseModel):
+    code: str = Field(pattern=r"^\d{6}$")
+    device_name: str = Field(default="unnamed device", min_length=1, max_length=50)
+
+
+@app.post("/api/v1/devices/pair")
+def pair_device(item: PairIn):
+    try:
+        return redeem_pairing_code(item.code, item.device_name)
+    except PairingError:
+        raise HTTPException(status_code=401, detail="Invalid or expired pairing code")
 
 @app.post("/api/v1/text")
 def post_text(item: TextIn):
