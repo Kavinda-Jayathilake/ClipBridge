@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.4.0] - 2026-11-19
+### Added
+- History: the last 50 text items are stored in SQLite and survive server restarts
+- `GET /api/v1/history` (list with previews) and `GET /api/v1/history/{seq}` (full text)
+- History list on the tablet page; tapping an item loads it into the box
+### Changed
+- The latest text is now stored in the database instead of memory
+- Server unit file uses `UMask=0077` so the database is private to the user
+
 ## [0.3.0] - 2026-11-17
 ### Added
 - Tablet → laptop: editable box and "Send to laptop" button on the page
