@@ -161,26 +161,97 @@ PAGE = r"""<!doctype html>
 <title>ClipBridge</title></head>
 <body style="font-family:sans-serif;margin:1rem">
 <h2>ClipBridge</h2>
-<p id="s" style="margin:0 0 .5rem 0;color:#666">connecting…</p>
-<textarea id="t" rows="10" style="width:100%;font-size:1.1rem"></textarea>
-<p>
-<button onclick="sendIt()" style="font-size:1.2rem;padding:.5rem 1rem">Send to laptop</button>
-<button onclick="copyIt()" style="font-size:1.2rem;padding:.5rem 1rem">Copy</button>
-</p>
-<h3>History</h3>
-<div id="h"></div>
+
+<div id="pair" style="display:none">
+  <p>This device is not paired. On the laptop run <code>server/pair.py</code>
+     and type the 6-digit code here.</p>
+  <p>
+    <input id="code" inputmode="numeric" maxlength="6" placeholder="123456"
+           style="font-size:1.4rem;width:8rem">
+    <input id="name" value="Tablet" style="font-size:1.1rem;width:8rem">
+    <button onclick="pairIt()" style="font-size:1.2rem;padding:.5rem 1rem">Pair</button>
+  </p>
+  <p id="pairmsg" style="color:#b00"></p>
+</div>
+
+<div id="main" style="display:none">
+  <p id="s" style="margin:0 0 .5rem 0;color:#666">connecting…</p>
+  <textarea id="t" rows="10" style="width:100%;font-size:1.1rem"></textarea>
+  <p>
+    <button onclick="sendIt()" style="font-size:1.2rem;padding:.5rem 1rem">Send to laptop</button>
+    <button onclick="copyIt()" style="font-size:1.2rem;padding:.5rem 1rem">Copy</button>
+  </p>
+  <h3>History</h3>
+  <div id="h"></div>
+  <p><a href="#" onclick="unpair(); return false">Forget this device</a></p>
+</div>
+
 <script>
+const KEY = 'clipbridge_token';
+let token = null;
+try { token = localStorage.getItem(KEY); } catch (e) {}
 let last = -1;
 let histSeq = -1;
 let retry = 1000;
+let ws = null;
+
+function show(paired) {
+  document.getElementById('pair').style.display = paired ? 'none' : 'block';
+  document.getElementById('main').style.display = paired ? 'block' : 'none';
+}
 
 function setStatus(ok) {
   document.getElementById('s').textContent = ok ? '● connected' : '○ reconnecting…';
 }
 
-async function refresh() {
+// fetch() that adds the device token; a 401 means the token is no longer valid
+async function api(path, opts) {
+  opts = opts || {};
+  opts.headers = Object.assign({}, opts.headers);
+  if (token) opts.headers['Authorization'] = 'Bearer ' + token;
+  const r = await fetch(path, opts);
+  if (r.status === 401 && token) unpair();
+  return r;
+}
+
+function unpair() {
+  token = null;
+  try { localStorage.removeItem(KEY); } catch (e) {}
+  const w = ws; ws = null;
+  if (w) w.close();
+  last = -1; histSeq = -1;
+  document.getElementById('t').value = '';
+  document.getElementById('h').textContent = '';
+  show(false);
+}
+
+async function pairIt() {
+  const code = document.getElementById('code').value.trim();
+  const name = document.getElementById('name').value.trim() || 'tablet';
+  const msg = document.getElementById('pairmsg');
+  msg.textContent = '';
   try {
-    const r = await fetch('/api/v1/text/latest');
+    const r = await fetch('/api/v1/devices/pair', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({code: code, device_name: name})
+    });
+    if (!r.ok) { msg.textContent = 'Pairing failed: wrong or expired code.'; return; }
+    const d = await r.json();
+    token = d.token;
+    try { localStorage.setItem(KEY, token); } catch (e) {}
+    document.getElementById('code').value = '';
+    start();
+  } catch (e) {
+    msg.textContent = 'Could not reach the server.';
+  }
+}
+
+async function refresh() {
+  if (!token) return;
+  try {
+    const r = await api('/api/v1/text/latest');
+    if (!r.ok) return;
     const d = await r.json();
     const box = document.getElementById('t');
     if (d.seq !== last && document.activeElement !== box) {
@@ -195,21 +266,32 @@ async function refresh() {
 }
 
 function connect() {
+  if (!token) return;
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-  const ws = new WebSocket(proto + location.host + '/api/v1/sync');
-  ws.onopen = () => { retry = 1000; setStatus(true); };
-  ws.onmessage = () => refresh();
-  ws.onerror = () => ws.close();
-  ws.onclose = () => {
+  const mine = new WebSocket(proto + location.host + '/api/v1/sync');
+  ws = mine;
+  mine.onopen = () => {
+    retry = 1000;
+    setStatus(true);
+    // Browsers cannot set headers on a WebSocket, so the token goes in the
+    // first message (not in the URL, where it could end up in logs).
+    mine.send(JSON.stringify({token: token}));
+  };
+  mine.onmessage = () => refresh();
+  mine.onerror = () => mine.close();
+  mine.onclose = () => {
     setStatus(false);
-    setTimeout(connect, retry);
-    retry = Math.min(retry * 2, 15000);
+    if (token && ws === mine) {
+      setTimeout(connect, retry);
+      retry = Math.min(retry * 2, 15000);
+    }
   };
 }
 
 async function loadHistory() {
   try {
-    const r = await fetch('/api/v1/history');
+    const r = await api('/api/v1/history');
+    if (!r.ok) return;
     const items = await r.json();
     const list = document.getElementById('h');
     list.textContent = '';
@@ -226,7 +308,7 @@ async function loadHistory() {
 }
 
 async function pick(seq) {
-  const r = await fetch('/api/v1/history/' + seq);
+  const r = await api('/api/v1/history/' + seq);
   if (!r.ok) return;
   const d = await r.json();
   document.getElementById('t').value = d.text;
@@ -235,7 +317,7 @@ async function pick(seq) {
 async function sendIt() {
   const box = document.getElementById('t');
   if (!box.value.trim()) return;
-  await fetch('/api/v1/text', {
+  await api('/api/v1/text', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({text: box.value})
@@ -252,12 +334,17 @@ function copyIt() {
   }
 }
 
+function start() {
+  show(true);
+  connect();
+  refresh();
+}
+
 document.getElementById('t').addEventListener('blur', refresh);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-connect();
-refresh();
-</script></body></html>"""
 
+if (token) start(); else show(false);
+</script></body></html>"""
 
 @app.get("/", response_class=HTMLResponse)
 def index():
