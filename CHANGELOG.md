@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.0] - 2026-11-19
+### Added
+- WebSocket endpoint `WS /api/v1/sync`: pushes `{"seq": n}` when a new item is accepted and once on connect
+- Connection status ("connected / reconnecting") on the tablet page
+- Limit of 20 simultaneous WebSocket clients
+- `client/requirements.txt` and a separate virtual environment for the receiver
+### Changed
+- Tablet page and `client/receive.py` use WebSockets instead of polling, with exponential backoff on reconnect
+- `clipbridge-receiver.service` runs with the client virtual environment
+
 ## [0.4.0] - 2026-11-19
 ### Added
 - History: the last 50 text items are stored in SQLite and survive server restarts

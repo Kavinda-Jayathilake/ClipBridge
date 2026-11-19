@@ -1,20 +1,25 @@
+import asyncio
+import os
 import sqlite3
 import threading
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from anyio import from_thread
+from fastapi import FastAPI, HTTPException, WebSocket
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-MAX_CHARS = 100000      # largest accepted text
+MAX_CHARS = 100_000      # largest accepted text
 MAX_HISTORY = 50         # items kept
 PREVIEW_CHARS = 100      # preview length in the history list
+MAX_WS_CLIENTS = 20      # simultaneous WebSocket connections
 DB_PATH = Path(__file__).parent / "clipbridge.db"
 
 app = FastAPI(title="ClipBridge")
 write_lock = threading.Lock()
+clients = set()          # connected WebSockets
 
 
 def connect():
@@ -32,6 +37,10 @@ def init_db():
                    created_at TEXT NOT NULL
                )"""
         )
+    try:
+        os.chmod(DB_PATH, 0o600)   # owner read/write only
+    except OSError:
+        pass
 
 
 def get_latest(conn):
@@ -44,6 +53,15 @@ def get_latest(conn):
 init_db()
 
 
+async def broadcast(seq: int):
+    """Tell every connected client that a new item with this seq exists."""
+    for ws in list(clients):
+        try:
+            await asyncio.wait_for(ws.send_json({"seq": seq}), timeout=2)
+        except Exception:
+            clients.discard(ws)      # slow or dead connection: drop it
+
+
 class TextIn(BaseModel):
     text: str
 
@@ -54,7 +72,8 @@ def post_text(item: TextIn):
         raise HTTPException(status_code=413, detail="Text too large")
     with write_lock, closing(connect()) as conn, conn:
         latest = get_latest(conn)
-        if item.text != latest["text"]:
+        changed = item.text != latest["text"]
+        if changed:
             conn.execute(
                 "INSERT INTO items (text, created_at) VALUES (?, ?)",
                 (item.text, datetime.now(timezone.utc).isoformat(timespec="seconds")),
@@ -64,7 +83,15 @@ def post_text(item: TextIn):
                 "(SELECT seq FROM items ORDER BY seq DESC LIMIT ?)",
                 (MAX_HISTORY,),
             )
-        return get_latest(conn)
+        result = get_latest(conn)
+    # The with-block above has committed by now, so clients that react to the
+    # notification are guaranteed to find the new item.
+    if changed:
+        try:
+            from_thread.run(broadcast, result["seq"])
+        except Exception:
+            pass                      # a failed notification must not fail the upload
+    return result
 
 
 @app.get("/api/v1/text/latest")
@@ -96,12 +123,32 @@ def history_item(seq: int):
     return dict(row)
 
 
+@app.websocket("/api/v1/sync")
+async def sync(ws: WebSocket):
+    if len(clients) >= MAX_WS_CLIENTS:
+        await ws.close(code=1013)     # "try again later"
+        return
+    await ws.accept()
+    clients.add(ws)
+    try:
+        with closing(connect()) as conn:
+            latest = get_latest(conn)
+        await ws.send_json({"seq": latest["seq"]})   # lets a (re)connecting client catch up
+        async for _ in ws.iter_text():
+            pass                      # we only push; ignore anything the client sends
+    except Exception:
+        pass
+    finally:
+        clients.discard(ws)
+
+
 PAGE = r"""<!doctype html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ClipBridge</title></head>
 <body style="font-family:sans-serif;margin:1rem">
 <h2>ClipBridge</h2>
+<p id="s" style="margin:0 0 .5rem 0;color:#666">connecting…</p>
 <textarea id="t" rows="10" style="width:100%;font-size:1.1rem"></textarea>
 <p>
 <button onclick="sendIt()" style="font-size:1.2rem;padding:.5rem 1rem">Send to laptop</button>
@@ -112,8 +159,13 @@ PAGE = r"""<!doctype html>
 <script>
 let last = -1;
 let histSeq = -1;
+let retry = 1000;
 
-async function poll() {
+function setStatus(ok) {
+  document.getElementById('s').textContent = ok ? '● connected' : '○ reconnecting…';
+}
+
+async function refresh() {
   try {
     const r = await fetch('/api/v1/text/latest');
     const d = await r.json();
@@ -127,7 +179,19 @@ async function poll() {
       loadHistory();
     }
   } catch (e) {}
-  setTimeout(poll, 1500);
+}
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+  const ws = new WebSocket(proto + location.host + '/api/v1/sync');
+  ws.onopen = () => { retry = 1000; setStatus(true); };
+  ws.onmessage = () => refresh();
+  ws.onerror = () => ws.close();
+  ws.onclose = () => {
+    setStatus(false);
+    setTimeout(connect, retry);
+    retry = Math.min(retry * 2, 15000);
+  };
 }
 
 async function loadHistory() {
@@ -175,7 +239,10 @@ function copyIt() {
   }
 }
 
-poll();
+document.getElementById('t').addEventListener('blur', refresh);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+connect();
+refresh();
 </script></body></html>"""
 
 

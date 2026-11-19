@@ -3,7 +3,7 @@ Description=ClipBridge receiver (applies tablet text to the laptop clipboard)
 After=clipbridge-server.service
 
 [Service]
-ExecStart=/usr/bin/python %h/Documents/mygit/clipbridge/client/receive.py
+ExecStart=%h/Documents/mygit/clipbridge/client/.venv/bin/python %h/Documents/mygit/clipbridge/client/receive.py
 Restart=always
 RestartSec=3
 
