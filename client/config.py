@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 CONFIG_PATH = Path.home() / ".config" / "clipbridge" / "client.json"
-DEFAULT_SERVER = "http://localhost:8000"
+DEFAULT_SERVER = "https://localhost:8000"
 
 
 def load_config():
