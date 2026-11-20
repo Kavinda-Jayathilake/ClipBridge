@@ -100,3 +100,22 @@ def redeem_pairing_code(code: str, device_name: str) -> dict:
     if token is None:
         raise PairingError("Invalid or expired pairing code")
     return {"device_id": device_id, "token": token}
+
+def verify_token(token):
+    """Return the device_id for a valid token, else None. Also records last_seen."""
+    if not isinstance(token, str) or not token or len(token) > 200:
+        return None
+    with closing(_connect()) as conn, conn:
+        row = conn.execute(
+            "SELECT device_id, last_seen FROM devices WHERE token_hash = ?",
+            (_hash(token),),
+        ).fetchone()
+        if row is None:
+            return None
+        now = _iso_now()
+        if row["last_seen"] is None or row["last_seen"][:16] != now[:16]:
+            conn.execute(
+                "UPDATE devices SET last_seen = ? WHERE device_id = ?",
+                (now, row["device_id"]),
+            )   # at most one write per minute per device
+        return row["device_id"]

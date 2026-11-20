@@ -5,12 +5,13 @@ import threading
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+import json
 
 from anyio import from_thread
-from fastapi import FastAPI, HTTPException, WebSocket
+from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
-from auth import PairingError, init_auth_tables, redeem_pairing_code
+from auth import PairingError, init_auth_tables, redeem_pairing_code, verify_token
 
 MAX_CHARS = 100_000      # largest accepted text
 MAX_HISTORY = 50         # items kept
@@ -21,7 +22,7 @@ DB_PATH = Path(__file__).parent / "clipbridge.db"
 app = FastAPI(title="ClipBridge")
 write_lock = threading.Lock()
 clients = set()          # connected WebSockets
-
+pending = 0              # WebSockets that connected but have not authenticated yet
 
 def connect():
     conn = sqlite3.connect(DB_PATH)
@@ -63,6 +64,16 @@ async def broadcast(seq: int):
         except Exception:
             clients.discard(ws)      # slow or dead connection: drop it
 
+def require_device(authorization: str | None = Header(default=None)):
+    if authorization and authorization.startswith("Bearer "):
+        device_id = verify_token(authorization[7:].strip())
+        if device_id:
+            return device_id
+    raise HTTPException(
+        status_code=401,
+        detail="Authentication required",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
 
 class TextIn(BaseModel):
     text: str
@@ -79,7 +90,7 @@ def pair_device(item: PairIn):
     except PairingError:
         raise HTTPException(status_code=401, detail="Invalid or expired pairing code")
 
-@app.post("/api/v1/text")
+@app.post("/api/v1/text", dependencies=[Depends(require_device)])
 def post_text(item: TextIn):
     if len(item.text) > MAX_CHARS:
         raise HTTPException(status_code=413, detail="Text too large")
@@ -107,13 +118,13 @@ def post_text(item: TextIn):
     return result
 
 
-@app.get("/api/v1/text/latest")
+@app.get("/api/v1/text/latest", dependencies=[Depends(require_device)])
 def latest_text():
     with closing(connect()) as conn:
         return get_latest(conn)
 
 
-@app.get("/api/v1/history")
+@app.get("/api/v1/history", dependencies=[Depends(require_device)])
 def history(limit: int = MAX_HISTORY):
     limit = max(1, min(limit, MAX_HISTORY))
     with closing(connect()) as conn:
@@ -125,7 +136,7 @@ def history(limit: int = MAX_HISTORY):
     return [dict(r) for r in rows]
 
 
-@app.get("/api/v1/history/{seq}")
+@app.get("/api/v1/history/{seq}", dependencies=[Depends(require_device)])
 def history_item(seq: int):
     with closing(connect()) as conn:
         row = conn.execute(
@@ -135,13 +146,31 @@ def history_item(seq: int):
         raise HTTPException(status_code=404, detail="Item not found")
     return dict(row)
 
-
 @app.websocket("/api/v1/sync")
 async def sync(ws: WebSocket):
-    if len(clients) >= MAX_WS_CLIENTS:
+    global pending
+    if len(clients) + pending >= MAX_WS_CLIENTS:
         await ws.close(code=1013)     # "try again later"
         return
     await ws.accept()
+    pending += 1
+    device_id = None
+    try:
+        # The first message must be {"token": "..."} and must arrive within 5 seconds.
+        raw = await asyncio.wait_for(ws.receive_text(), timeout=5)
+        if len(raw) < 500:
+            token = json.loads(raw).get("token")
+            device_id = await asyncio.to_thread(verify_token, token)
+    except Exception:
+        device_id = None
+    finally:
+        pending -= 1
+    if device_id is None:
+        try:
+            await ws.close(code=1008)     # "policy violation": not authenticated
+        except Exception:
+            pass
+        return
     clients.add(ws)
     try:
         with closing(connect()) as conn:
