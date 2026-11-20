@@ -6,6 +6,8 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 import json
+import ipaddress
+from urllib.parse import urlsplit
 
 from anyio import from_thread
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket
@@ -30,6 +32,37 @@ app = FastAPI(title="ClipBridge")
 write_lock = threading.Lock()
 clients = {}             # connected WebSockets: socket -> device_id
 pending = 0              # WebSockets that connected but have not authenticated yet
+
+# Extra host names the server may be reached by (comma-separated), e.g. "arch.local".
+EXTRA_ALLOWED_HOSTS = {
+    h.strip().lower()
+    for h in os.environ.get("CLIPBRIDGE_ALLOWED_HOSTS", "").split(",")
+    if h.strip()
+}
+
+
+def host_allowed(host_header) -> bool:
+    """Accept localhost, IP addresses and explicitly allowed names (blocks DNS rebinding)."""
+    if not host_header:
+        return False
+    host = urlsplit("//" + host_header).hostname   # strips the port, handles [::1]
+    if host is None:
+        return False
+    host = host.lower()
+    if host == "localhost" or host in EXTRA_ALLOWED_HOSTS:
+        return True
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def origin_allowed(origin, host_header) -> bool:
+    """Browsers always send Origin; it must match the host the page was loaded from."""
+    if origin is None:
+        return True        # not a browser (for example receive.py)
+    return urlsplit(origin).netloc.lower() == (host_header or "").lower()
 
 def connect():
     conn = sqlite3.connect(DB_PATH)
@@ -160,6 +193,10 @@ def history_item(seq: int):
 @app.websocket("/api/v1/sync")
 async def sync(ws: WebSocket):
     global pending
+    host = ws.headers.get("host")
+    if not host_allowed(host) or not origin_allowed(ws.headers.get("origin"), host):
+        await ws.close(code=1008)      # refused during the handshake (HTTP 403)
+        return
     if len(clients) + pending >= MAX_WS_CLIENTS:
         await ws.close(code=1013)     # "try again later"
         return
