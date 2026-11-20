@@ -11,7 +11,14 @@ from anyio import from_thread
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
-from auth import PairingError, init_auth_tables, redeem_pairing_code, verify_token
+from auth import (
+    PairingError,
+    delete_device,
+    device_exists,
+    init_auth_tables,
+    redeem_pairing_code,
+    verify_token,
+)
 
 MAX_CHARS = 100_000      # largest accepted text
 MAX_HISTORY = 50         # items kept
@@ -21,7 +28,7 @@ DB_PATH = Path(__file__).parent / "clipbridge.db"
 
 app = FastAPI(title="ClipBridge")
 write_lock = threading.Lock()
-clients = set()          # connected WebSockets
+clients = {}             # connected WebSockets: socket -> device_id
 pending = 0              # WebSockets that connected but have not authenticated yet
 
 def connect():
@@ -58,11 +65,15 @@ init_auth_tables()
 
 async def broadcast(seq: int):
     """Tell every connected client that a new item with this seq exists."""
-    for ws in list(clients):
+    for ws, device_id in list(clients.items()):
         try:
+            if not await asyncio.to_thread(device_exists, device_id):
+                clients.pop(ws, None)            # device was removed: cut it off
+                await ws.close(code=1008)
+                continue
             await asyncio.wait_for(ws.send_json({"seq": seq}), timeout=2)
         except Exception:
-            clients.discard(ws)      # slow or dead connection: drop it
+            clients.pop(ws, None)                # slow or dead connection: drop it
 
 def require_device(authorization: str | None = Header(default=None)):
     if authorization and authorization.startswith("Bearer "):
@@ -171,7 +182,7 @@ async def sync(ws: WebSocket):
         except Exception:
             pass
         return
-    clients.add(ws)
+    clients[ws] = device_id
     try:
         with closing(connect()) as conn:
             latest = get_latest(conn)
@@ -181,8 +192,12 @@ async def sync(ws: WebSocket):
     except Exception:
         pass
     finally:
-        clients.discard(ws)
+        clients.pop(ws, None)
 
+@app.delete("/api/v1/devices/me")
+def forget_me(device_id: str = Depends(require_device)):
+    delete_device(device_id)
+    return {"removed": True}
 
 PAGE = r"""<!doctype html>
 <html><head><meta charset="utf-8">
@@ -212,7 +227,7 @@ PAGE = r"""<!doctype html>
   </p>
   <h3>History</h3>
   <div id="h"></div>
-  <p><a href="#" onclick="unpair(); return false">Forget this device</a></p>
+  <p><a href="#" onclick="forget(); return false">Forget this device</a></p>
 </div>
 
 <script>
@@ -252,6 +267,11 @@ function unpair() {
   document.getElementById('t').value = '';
   document.getElementById('h').textContent = '';
   show(false);
+}
+
+async function forget() {
+  try { await api('/api/v1/devices/me', {method: 'DELETE'}); } catch (e) {}
+  unpair();
 }
 
 async function pairIt() {

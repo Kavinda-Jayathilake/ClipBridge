@@ -119,3 +119,24 @@ def verify_token(token):
                 (now, row["device_id"]),
             )   # at most one write per minute per device
         return row["device_id"]
+
+def device_exists(device_id) -> bool:
+    with closing(_connect()) as conn:
+        return conn.execute(
+            "SELECT 1 FROM devices WHERE device_id = ?", (device_id,)
+        ).fetchone() is not None
+
+
+def delete_device(device_id) -> bool:
+    with closing(_connect()) as conn, conn:
+        cur = conn.execute("DELETE FROM devices WHERE device_id = ?", (device_id,))
+        return cur.rowcount > 0
+
+
+def list_devices():
+    with closing(_connect()) as conn:
+        rows = conn.execute(
+            "SELECT device_id, device_name, created_at, last_seen "
+            "FROM devices ORDER BY created_at"
+        ).fetchall()
+    return [dict(r) for r in rows]
