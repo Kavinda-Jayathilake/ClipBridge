@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.6.0] - 2026-11-20
+### Added
+- Device pairing: `server/pair.py` creates a 6-digit code (2 minutes, single use); `POST /api/v1/devices/pair` exchanges it for a personal token; only a hash of the token is stored
+- Authentication: every data endpoint requires `Authorization: Bearer <token>`; the WebSocket requires the token as its first message
+- Pairing screen on the tablet page; the token is kept in the browser
+- Laptop client settings in `~/.config/clipbridge/client.json`; `client/register.py`; `client/config.py`
+- `server/devices.py` (list and remove devices) and `DELETE /api/v1/devices/me` ("Forget this device")
+- `Origin` and `Host` checks on the WebSocket handshake
+- TLS: `scripts/make-cert.sh` issues a certificate from a private mkcert CA; the server runs over HTTPS and WSS
+### Changed
+- Plain HTTP is no longer served (breaking): all clients use `https` / `wss`
+- `post.py` and `receive.py` send the device token; the server address comes from the settings file
+- Server service issues a fresh certificate before every start
+
 ## [0.5.0] - 2026-11-19
 ### Added
 - WebSocket endpoint `WS /api/v1/sync`: pushes `{"seq": n}` when a new item is accepted and once on connect
