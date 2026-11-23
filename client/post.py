@@ -39,6 +39,8 @@ def main():
             if data is None:
                 print("ClipBridge: image missing or larger than 10 MB, not sent",
                       file=sys.stderr)
+            elif wlclip.just_applied(data):          # NEW: do not echo what the receiver just wrote
+                return
             else:
                 send(cfg, "/api/v1/image", data, mime, 30)
 

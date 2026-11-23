@@ -41,7 +41,9 @@ def handle(state, cfg):
         data = api_get(cfg, f"/api/v1/history/{item['seq']}/content",
                        wlclip.MAX_IMAGE_BYTES + 1)
         if len(data) <= wlclip.MAX_IMAGE_BYTES:
-            wlclip.write_image(item["mime"], data)
+            mime, data = wlclip.to_png(item["mime"], data)   # many apps only paste PNG
+            wlclip.remember_applied(data)   # before writing: the watcher fires immediately
+            wlclip.write_image(mime, data)
 
 
 def main():
