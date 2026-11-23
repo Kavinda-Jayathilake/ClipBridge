@@ -1,18 +1,21 @@
 import asyncio
+import hashlib
+import ipaddress
+import json
 import os
 import sqlite3
 import threading
+import uuid
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
-import json
-import ipaddress
 from urllib.parse import urlsplit
 
 from anyio import from_thread
-from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket
-from fastapi.responses import HTMLResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
+
 from auth import (
     PairingError,
     delete_device,
@@ -20,6 +23,15 @@ from auth import (
     init_auth_tables,
     redeem_pairing_code,
     verify_token,
+)
+from images import (
+    IMAGE_DIR,
+    IMAGE_TMP,
+    MAX_IMAGE_BYTES,
+    MAX_TOTAL_IMAGE_BYTES,
+    detect_image_type,
+    image_path,
+    init_image_dirs,
 )
 
 MAX_CHARS = 100_000      # largest accepted text
@@ -64,6 +76,7 @@ def origin_allowed(origin, host_header) -> bool:
         return True        # not a browser (for example receive.py)
     return urlsplit(origin).netloc.lower() == (host_header or "").lower()
 
+
 def connect():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -79,6 +92,16 @@ def init_db():
                    created_at TEXT NOT NULL
                )"""
         )
+        # 0.7.0: images. Existing rows become kind='text' through the defaults.
+        existing = {r["name"] for r in conn.execute("PRAGMA table_info(items)")}
+        for name, ddl in [
+            ("kind", "TEXT NOT NULL DEFAULT 'text'"),
+            ("mime", "TEXT NOT NULL DEFAULT 'text/plain'"),
+            ("size", "INTEGER NOT NULL DEFAULT 0"),
+            ("sha256", "TEXT"),
+        ]:
+            if name not in existing:
+                conn.execute(f"ALTER TABLE items ADD COLUMN {name} {ddl}")
     try:
         os.chmod(DB_PATH, 0o600)   # owner read/write only
     except OSError:
@@ -94,6 +117,7 @@ def get_latest(conn):
 
 init_db()
 init_auth_tables()
+init_image_dirs()
 
 
 async def broadcast(seq: int):
@@ -108,6 +132,7 @@ async def broadcast(seq: int):
         except Exception:
             clients.pop(ws, None)                # slow or dead connection: drop it
 
+
 def require_device(authorization: str | None = Header(default=None)):
     if authorization and authorization.startswith("Bearer "):
         device_id = verify_token(authorization[7:].strip())
@@ -119,8 +144,63 @@ def require_device(authorization: str | None = Header(default=None)):
         headers={"WWW-Authenticate": "Bearer"},
     )
 
+
+def remove_orphan_images(conn):
+    """Delete image files that no retained item refers to."""
+    keep = {
+        r["sha256"]
+        for r in conn.execute("SELECT DISTINCT sha256 FROM items WHERE kind = 'image'")
+    }
+    for path in IMAGE_DIR.iterdir():
+        if path.is_file() and path.stem not in keep:
+            path.unlink(missing_ok=True)
+
+
+def store_image_item(tmp_path, sha, mime, ext, size):
+    """Add an uploaded image to the history. Returns (result, changed)."""
+    final = IMAGE_DIR / f"{sha}.{ext}"
+    with write_lock, closing(connect()) as conn, conn:
+        latest = conn.execute(
+            "SELECT seq, kind, sha256 FROM items ORDER BY seq DESC LIMIT 1"
+        ).fetchone()
+        if latest and latest["kind"] == "image" and latest["sha256"] == sha:
+            tmp_path.unlink(missing_ok=True)          # same picture again: nothing new
+            return {"seq": latest["seq"], "kind": "image", "mime": mime, "size": size}, False
+        if final.exists():
+            tmp_path.unlink(missing_ok=True)          # identical file already stored
+        else:
+            os.replace(tmp_path, final)
+        cur = conn.execute(
+            "INSERT INTO items (text, created_at, kind, mime, size, sha256) "
+            "VALUES ('', ?, 'image', ?, ?, ?)",
+            (datetime.now(timezone.utc).isoformat(timespec="seconds"), mime, size, sha),
+        )
+        seq = cur.lastrowid
+        conn.execute(
+            "DELETE FROM items WHERE seq NOT IN "
+            "(SELECT seq FROM items ORDER BY seq DESC LIMIT ?)",
+            (MAX_HISTORY,),
+        )
+        while True:                                   # keep the total image size under the cap
+            total = conn.execute(
+                "SELECT COALESCE(SUM(size), 0) FROM items WHERE kind = 'image'"
+            ).fetchone()[0]
+            if total <= MAX_TOTAL_IMAGE_BYTES:
+                break
+            dropped = conn.execute(
+                "DELETE FROM items WHERE seq = "
+                "(SELECT MIN(seq) FROM items WHERE kind = 'image' AND seq != ?)",
+                (seq,),
+            )
+            if dropped.rowcount == 0:
+                break
+        remove_orphan_images(conn)
+    return {"seq": seq, "kind": "image", "mime": mime, "size": size}, True
+
+
 class TextIn(BaseModel):
     text: str
+
 
 class PairIn(BaseModel):
     code: str = Field(pattern=r"^\d{6}$")
@@ -133,6 +213,7 @@ def pair_device(item: PairIn):
         return redeem_pairing_code(item.code, item.device_name)
     except PairingError:
         raise HTTPException(status_code=401, detail="Invalid or expired pairing code")
+
 
 @app.post("/api/v1/text", dependencies=[Depends(require_device)])
 def post_text(item: TextIn):
@@ -151,6 +232,7 @@ def post_text(item: TextIn):
                 "(SELECT seq FROM items ORDER BY seq DESC LIMIT ?)",
                 (MAX_HISTORY,),
             )
+            remove_orphan_images(conn)    # images pushed out of the history lose their files
         result = get_latest(conn)
     # The with-block above has committed by now, so clients that react to the
     # notification are guaranteed to find the new item.
@@ -168,13 +250,67 @@ def latest_text():
         return get_latest(conn)
 
 
+@app.get("/api/v1/latest", dependencies=[Depends(require_device)])
+def latest_item():
+    with closing(connect()) as conn:
+        row = conn.execute(
+            "SELECT seq, kind, mime, size, sha256, text FROM items ORDER BY seq DESC LIMIT 1"
+        ).fetchone()
+    if row is None:
+        return {"seq": 0, "kind": "text", "mime": "text/plain", "size": 0, "text": ""}
+    data = dict(row)
+    if data["kind"] != "text":
+        data.pop("text")                              # images: fetch the bytes separately
+    return data
+
+
+@app.post("/api/v1/image", dependencies=[Depends(require_device)])
+async def post_image(request: Request):
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="Image too large")
+    tmp = IMAGE_TMP / f"{uuid.uuid4().hex}.part"
+    sha = hashlib.sha256()
+    size = 0
+    head = b""
+    try:
+        f = await asyncio.to_thread(open, tmp, "wb")
+        try:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_IMAGE_BYTES:            # also catches a lying Content-Length
+                    raise HTTPException(status_code=413, detail="Image too large")
+                if len(head) < 16:
+                    head += chunk[: 16 - len(head)]
+                sha.update(chunk)
+                await asyncio.to_thread(f.write, chunk)
+        finally:
+            await asyncio.to_thread(f.close)
+        detected = detect_image_type(head)
+        if size == 0 or detected is None:
+            raise HTTPException(
+                status_code=415,
+                detail="Unsupported or invalid image (PNG, JPEG, WebP or GIF only)",
+            )
+        mime, ext = detected
+        result, changed = await asyncio.to_thread(
+            store_image_item, tmp, sha.hexdigest(), mime, ext, size
+        )
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    if changed:
+        await broadcast(result["seq"])               # notify only after the commit
+    return result
+
+
 @app.get("/api/v1/history", dependencies=[Depends(require_device)])
 def history(limit: int = MAX_HISTORY):
     limit = max(1, min(limit, MAX_HISTORY))
     with closing(connect()) as conn:
         rows = conn.execute(
-            "SELECT seq, substr(text, 1, ?) AS preview, length(text) AS length, "
-            "created_at FROM items ORDER BY seq DESC LIMIT ?",
+            "SELECT seq, kind, mime, size, substr(text, 1, ?) AS preview, "
+            "length(text) AS length, created_at FROM items ORDER BY seq DESC LIMIT ?",
             (PREVIEW_CHARS, limit),
         ).fetchall()
     return [dict(r) for r in rows]
@@ -189,6 +325,29 @@ def history_item(seq: int):
     if row is None:
         raise HTTPException(status_code=404, detail="Item not found")
     return dict(row)
+
+
+@app.get("/api/v1/history/{seq}/content", dependencies=[Depends(require_device)])
+def item_content(seq: int):
+    with closing(connect()) as conn:
+        row = conn.execute(
+            "SELECT kind, mime, sha256 FROM items WHERE seq = ?", (seq,)
+        ).fetchone()
+    if row is None or row["kind"] != "image":
+        raise HTTPException(status_code=404, detail="No image with that number")
+    path = image_path(row["sha256"], row["mime"])
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Image file is missing")
+    return FileResponse(
+        path,
+        media_type=row["mime"],
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        },
+    )
+
 
 @app.websocket("/api/v1/sync")
 async def sync(ws: WebSocket):
@@ -231,10 +390,12 @@ async def sync(ws: WebSocket):
     finally:
         clients.pop(ws, None)
 
+
 @app.delete("/api/v1/devices/me")
 def forget_me(device_id: str = Depends(require_device)):
     delete_device(device_id)
     return {"removed": True}
+
 
 PAGE = r"""<!doctype html>
 <html><head><meta charset="utf-8">
@@ -431,6 +592,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) refr
 
 if (token) start(); else show(false);
 </script></body></html>"""
+
 
 @app.get("/", response_class=HTMLResponse)
 def index():
