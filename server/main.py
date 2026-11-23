@@ -418,11 +418,26 @@ PAGE = r"""<!doctype html>
 
 <div id="main" style="display:none">
   <p id="s" style="margin:0 0 .5rem 0;color:#666">connecting…</p>
-  <textarea id="t" rows="10" style="width:100%;font-size:1.1rem"></textarea>
+
+  <div id="imgview" style="display:none">
+    <p><img id="img" alt="Image from the clipboard"
+            style="max-width:100%;border:1px solid #ccc"></p>
+    <p>
+      <button onclick="copyImage()" style="font-size:1.2rem;padding:.5rem 1rem">Copy image</button>
+      <a id="save" style="font-size:1.1rem;margin-left:.5rem">Save</a>
+    </p>
+  </div>
+
+  <textarea id="t" rows="8" style="width:100%;font-size:1.1rem"></textarea>
   <p>
     <button onclick="sendIt()" style="font-size:1.2rem;padding:.5rem 1rem">Send to laptop</button>
     <button onclick="copyIt()" style="font-size:1.2rem;padding:.5rem 1rem">Copy</button>
+    <button onclick="document.getElementById('file').click()"
+            style="font-size:1.2rem;padding:.5rem 1rem">Send an image…</button>
+    <input id="file" type="file" accept="image/*" hidden>
   </p>
+  <p id="msg" style="min-height:1.2em;margin:.2rem 0"></p>
+
   <h3>History</h3>
   <div id="h"></div>
   <p><a href="#" onclick="forget(); return false">Forget this device</a></p>
@@ -430,12 +445,18 @@ PAGE = r"""<!doctype html>
 
 <script>
 const KEY = 'clipbridge_token';
+const IMG_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+const MAX_IMG = 10 * 1024 * 1024;
+const EXT = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif'};
 let token = null;
 try { token = localStorage.getItem(KEY); } catch (e) {}
 let last = -1;
 let histSeq = -1;
 let retry = 1000;
 let ws = null;
+let currentBlob = null;
+let currentUrl = null;
+let noteTimer = null;
 
 function show(paired) {
   document.getElementById('pair').style.display = paired ? 'none' : 'block';
@@ -444,6 +465,20 @@ function show(paired) {
 
 function setStatus(ok) {
   document.getElementById('s').textContent = ok ? '● connected' : '○ reconnecting…';
+}
+
+function note(text, bad) {
+  const m = document.getElementById('msg');
+  m.textContent = text;
+  m.style.color = bad ? '#b00' : '#060';
+  clearTimeout(noteTimer);
+  noteTimer = setTimeout(() => { m.textContent = ''; }, 5000);
+}
+
+function fmtSize(n) {
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+  if (n >= 1024) return Math.round(n / 1024) + ' KB';
+  return n + ' B';
 }
 
 // fetch() that adds the device token; a 401 means the token is no longer valid
@@ -462,6 +497,7 @@ function unpair() {
   const w = ws; ws = null;
   if (w) w.close();
   last = -1; histSeq = -1;
+  hideImage();
   document.getElementById('t').value = '';
   document.getElementById('h').textContent = '';
   show(false);
@@ -494,16 +530,50 @@ async function pairIt() {
   }
 }
 
+function hideImage() {
+  if (currentUrl) URL.revokeObjectURL(currentUrl);
+  currentUrl = null;
+  currentBlob = null;
+  document.getElementById('img').removeAttribute('src');
+  document.getElementById('imgview').style.display = 'none';
+}
+
+// Images cannot be loaded with <img src> directly, because that request
+// cannot carry the token. So fetch the bytes with the token and show a blob.
+async function showImageItem(seq, mime) {
+  try {
+    const r = await api('/api/v1/history/' + seq + '/content');
+    if (!r.ok) return false;
+    const blob = await r.blob();
+    if (currentUrl) URL.revokeObjectURL(currentUrl);
+    currentBlob = blob;
+    currentUrl = URL.createObjectURL(blob);
+    document.getElementById('img').src = currentUrl;
+    const save = document.getElementById('save');
+    save.href = currentUrl;
+    save.download = 'clipbridge-' + seq + '.' + (EXT[mime] || 'img');
+    document.getElementById('imgview').style.display = 'block';
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 async function refresh() {
   if (!token) return;
   try {
-    const r = await api('/api/v1/text/latest');
+    const r = await api('/api/v1/latest');
     if (!r.ok) return;
     const d = await r.json();
     const box = document.getElementById('t');
     if (d.seq !== last && document.activeElement !== box) {
-      last = d.seq;
-      box.value = d.text;
+      if (d.kind === 'image') {
+        if (await showImageItem(d.seq, d.mime)) last = d.seq;
+      } else {
+        hideImage();
+        box.value = d.text;
+        last = d.seq;
+      }
     }
     if (d.seq !== histSeq) {
       histSeq = d.seq;
@@ -545,19 +615,30 @@ async function loadHistory() {
     for (const it of items) {
       const b = document.createElement('button');
       const when = new Date(it.created_at).toLocaleString();
-      const preview = it.preview.replace(/\s+/g, ' ');
-      b.textContent = when + ' — ' + preview + (it.length > it.preview.length ? '…' : '');
+      let label;
+      if (it.kind === 'image') {
+        label = '🖼 image · ' + fmtSize(it.size);
+      } else {
+        const p = it.preview.replace(/\s+/g, ' ');
+        label = p + (it.length > it.preview.length ? '…' : '');
+      }
+      b.textContent = when + ' — ' + label;
       b.style.cssText = 'display:block;width:100%;text-align:left;font-size:1rem;padding:.6rem;margin:.3rem 0';
-      b.onclick = () => pick(it.seq);
+      b.onclick = () => pick(it);
       list.appendChild(b);
     }
   } catch (e) {}
 }
 
-async function pick(seq) {
-  const r = await api('/api/v1/history/' + seq);
+async function pick(it) {
+  if (it.kind === 'image') {
+    await showImageItem(it.seq, it.mime);
+    return;
+  }
+  const r = await api('/api/v1/history/' + it.seq);
   if (!r.ok) return;
   const d = await r.json();
+  hideImage();
   document.getElementById('t').value = d.text;
 }
 
@@ -569,6 +650,54 @@ async function sendIt() {
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({text: box.value})
   });
+}
+
+async function uploadImage(file) {
+  if (!file) return;
+  if (!IMG_TYPES.includes(file.type)) {
+    note('Unsupported image type (PNG, JPEG, WebP or GIF only).', true);
+    return;
+  }
+  if (file.size > MAX_IMG) {
+    note('That image is larger than 10 MB.', true);
+    return;
+  }
+  note('Sending image…', false);
+  try {
+    const r = await api('/api/v1/image', {
+      method: 'POST',
+      headers: {'Content-Type': file.type},
+      body: file
+    });
+    if (r.ok) note('Image sent to laptop.', false);
+    else if (r.status === 413) note('Image too large.', true);
+    else if (r.status === 415) note('The server did not accept that image.', true);
+    else if (r.status !== 401) note('Could not send the image (' + r.status + ').', true);
+  } catch (e) {
+    note('Could not reach the server.', true);
+  }
+}
+
+// The Clipboard API can only write PNG images, so convert other formats first.
+async function toPng(blob) {
+  if (blob.type === 'image/png') return blob;
+  const bmp = await createImageBitmap(blob);
+  const c = document.createElement('canvas');
+  c.width = bmp.width;
+  c.height = bmp.height;
+  c.getContext('2d').drawImage(bmp, 0, 0);
+  return await new Promise(resolve => c.toBlob(resolve, 'image/png'));
+}
+
+async function copyImage() {
+  if (!currentBlob) return;
+  try {
+    const png = await toPng(currentBlob);
+    await navigator.clipboard.write([new ClipboardItem({'image/png': png})]);
+    note('Image copied.', false);
+  } catch (e) {
+    note('Could not copy automatically. Long-press the image and choose Copy image.', true);
+  }
 }
 
 function copyIt() {
@@ -589,6 +718,25 @@ function start() {
 
 document.getElementById('t').addEventListener('blur', refresh);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+
+document.getElementById('file').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  await uploadImage(f);
+});
+
+// Pasting an image into the page (long-press > Paste) sends it as well.
+document.addEventListener('paste', async (e) => {
+  if (!token) return;
+  const items = (e.clipboardData && e.clipboardData.items) || [];
+  for (const it of items) {
+    if (it.kind === 'file' && it.type.startsWith('image/')) {
+      e.preventDefault();
+      await uploadImage(it.getAsFile());
+      return;
+    }
+  }
+});
 
 if (token) start(); else show(false);
 </script></body></html>"""
