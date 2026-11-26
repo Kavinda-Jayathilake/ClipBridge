@@ -28,8 +28,10 @@ from images import (
     IMAGE_DIR,
     IMAGE_TMP,
     MAX_IMAGE_BYTES,
+    MAX_PIXELS,
     MAX_TOTAL_IMAGE_BYTES,
     detect_image_type,
+    image_dimensions,
     image_path,
     init_image_dirs,
 )
@@ -293,6 +295,11 @@ async def post_image(request: Request):
                 detail="Unsupported or invalid image (PNG, JPEG, WebP or GIF only)",
             )
         mime, ext = detected
+        dims = await asyncio.to_thread(image_dimensions, tmp, mime)
+        if dims is None or dims[0] < 1 or dims[1] < 1:
+            raise HTTPException(status_code=415, detail="Could not read the image header")
+        if dims[0] * dims[1] > MAX_PIXELS:
+            raise HTTPException(status_code=413, detail="Image dimensions too large")
         result, changed = await asyncio.to_thread(
             store_image_item, tmp, sha.hexdigest(), mime, ext, size
         )
