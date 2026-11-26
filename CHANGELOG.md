@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.7.0] - 2026-11-26
+### Added
+- Images (PNG, JPEG, WebP, GIF) in both directions, next to text, in the same 50-item history
+- `POST /api/v1/image` (raw bytes, streamed to disk), `GET /api/v1/latest` and `GET /api/v1/history/{seq}/content`
+- Image limits: 10 MB per image, 40 megapixels, 200 MB in total; the type is decided from the file's bytes; SVG is refused
+- Images stored as files named by their SHA-256 hash in `server/data/images/`, with cleanup of files no item refers to
+- `client/wlclip.py` (Wayland clipboard adapter); the laptop sends copied images and writes received ones to the clipboard
+- Tablet page: image panel, "Copy image", "Save", "Send an image…", pasting an image, and image entries in the history
+### Changed
+- Received images are converted to PNG for the laptop clipboard (many apps only paste `image/png`); the server keeps the original
+- The watcher service runs `wl-paste --watch` without `--type text`; `post.py` decides whether to send text or an image
+- The history list also reports `kind`, `mime` and `size`; the database gains four columns automatically
+- `client/requirements.txt` now includes `pillow`
+
 ## [0.6.0] - 2026-11-20
 ### Added
 - Device pairing: `server/pair.py` creates a 6-digit code (2 minutes, single use); `POST /api/v1/devices/pair` exchanges it for a personal token; only a hash of the token is stored

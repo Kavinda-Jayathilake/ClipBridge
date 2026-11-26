@@ -1,7 +1,7 @@
 # ClipBridge — Design
 
-**Version:** 0.6.0 (same number as the software; see `CHANGELOG.md`)  
-**Date:** 20 November 2026  
+**Version:** 0.7.0 (same number as the software; see `CHANGELOG.md`)  
+**Date:** 26 November 2026  
 **Repository status:** private
 
 > Guiding rule: *first do it, then do it right, then make it better.*
@@ -19,19 +19,20 @@ The longer-term goal is to make it useful for anyone with the same problem: any 
 
 ---
 
-## 2. Current scope (v0.6.0)
+## 2. Current scope (v0.7.0)
 
 | Included | Not included yet |
 |---|---|
-| Text only | Images |
-| Both directions: laptop ↔ tablet (tablet sends by pasting into the page and tapping Send) | Automatic sending from the tablet (needs the Android app) |
-| Last 50 text items kept in SQLite and listed on the tablet page | Browsing or picking history items from the laptop |
+| Text and images (PNG, JPEG, WebP, GIF; up to 10 MB each) | Other content types (files, rich text); keeping GIF animation on the clipboard |
+| Both directions: laptop ↔ tablet (the tablet sends by pasting into the page and tapping Send, or by choosing / pasting an image) | Automatic sending from the tablet (needs the Android app) |
+| Last 50 items (text and images) kept on the server and listed on the tablet page | Browsing or picking history items from the laptop |
 | Browser page on the tablet | Native Android app |
 | WebSocket push notifications: instant updates, automatic reconnect | |
 | Device pairing with a 6-digit code; per-device tokens; every data endpoint and the WebSocket require a token | Token expiry or rotation; per-device permissions |
 | Device list and removal from the laptop; "Forget this device" on the tablet | QR-code pairing |
 | WebSocket `Origin` and `Host` checks | A `Host` check on the plain HTTP endpoints |
 | TLS (HTTPS / WSS) with a private local certificate authority | Certificate pinning (planned for the Android app) |
+| Image limits: type check on the real bytes, size, pixel count and total storage | Rate limits on uploads |
 | Hyprland / Wayland laptop | X11, Windows, macOS |
 | Manual server IP entry | Automatic discovery (mDNS) |
 | systemd user services (start/stop/restart) | Settings file for the server (limits, port) |
@@ -48,24 +49,24 @@ The longer-term goal is to make it useful for anyone with the same problem: any 
 │    │ runs on each change     │                  │ https://<ip>:8000  │
 │    ▼                         │                  │    │ WebSocket     │
 │ client/post.py ──POST──┐     │                  │    ▼               │
-│                        ▼     │   phone hotspot  │ shows text,        │
+│                        ▼     │   phone hotspot  │ shows text / image,│
 │ server/main.py (FastAPI) ◄───┼──── TLS + token ─┼─ Copy / Send ──────┤
-│  last 50 items in SQLite     │                  │ History list       │
+│  last 50 items + image files │                  │ History list       │
 │  paired devices (hashes)     │                  └────────────────────┘
 │                        ▲     │
 │ client/receive.py ─WSS─┘     │
-│    │ new text → wl-copy      │
+│    │ new item → wl-copy      │
 │    ▼ laptop clipboard        │
 └──────────────────────────────┘
 ```
 
-Laptop → tablet: the user copies text on the laptop → `wl-paste --watch` notices the change → runs `post.py` with the text → `post.py` sends it to the server over HTTPS with its token → the server stores it and pushes a notification over the WebSocket → the tablet page fetches the new text and shows it → the user taps Copy.
+Laptop → tablet: the user copies text or an image on the laptop → `wl-paste --watch` notices the change → runs `post.py`, which looks at what the clipboard offers and sends the text or the image to the server over HTTPS with its token → the server stores it and pushes a notification over the WebSocket → the tablet page fetches the new item and shows it → the user taps Copy (or Copy image).
 
-Tablet → laptop: the user pastes or types text in the tablet page and taps Send → the page posts it to the server → the server pushes a notification → `receive.py` fetches the latest item and writes the text to the laptop clipboard with `wl-copy`.
+Tablet → laptop: the user pastes or types text in the tablet page and taps Send, or chooses / pastes an image → the page posts it to the server → the server pushes a notification → `receive.py` fetches the latest item and puts it into the laptop clipboard with `wl-copy` (images are converted to PNG first).
 
-History: the server stores every new item (up to 50). The tablet page lists them with a short preview; tapping one loads its full text into the box, where it can be copied or sent to the laptop.
+History: the server stores every new item (up to 50, text and images together). The tablet page lists them with a short preview or an image label; tapping one loads it into the page, where it can be copied or (for text) sent to the laptop.
 
-Notifications: the WebSocket carries only a small message, `{"seq": n}`. The text itself is always fetched over ordinary HTTPS. A client that connects (or reconnects) gets the current `seq` straight away, so it catches up on what it missed.
+Notifications: the WebSocket carries only a small message, `{"seq": n}`. The content itself is always fetched over ordinary HTTPS. A client that connects (or reconnects) gets the current `seq` straight away, so it catches up on what it missed.
 
 Pairing: on the laptop, `server/pair.py` prints a 6-digit code valid for 2 minutes. The new device sends the code to `POST /api/v1/devices/pair` and receives a long random token, shown only once. The server keeps only a hash of the token. From then on the device sends the token with every request.
 
@@ -77,10 +78,10 @@ Trust: the laptop runs a private certificate authority (mkcert). The server's ce
 
 ### 4.1 Server — `server/main.py`
 - Python + FastAPI, run with uvicorn on `0.0.0.0:8000`, **HTTPS only** (since 0.6.0).
-- Stores items in a SQLite database, `server/clipbridge.db`, using Python's built-in `sqlite3`. Table `items(seq, text, created_at)`.
+- Stores items in a SQLite database, `server/clipbridge.db`, using Python's built-in `sqlite3`. Table `items(seq, text, created_at, kind, mime, size, sha256)`; `kind` is `text` or `image`. Images keep only their metadata in the table and an empty `text`; the bytes are files (see 4.6). The 0.7.0 columns are added to an existing database automatically.
 - `seq` is an `AUTOINCREMENT` number, so it is never reused, even after old items are deleted or the server restarts.
-- A new item is added only when its text differs from the latest item (this avoids duplicates and ends echo loops).
-- Keeps the latest 50 items (`MAX_HISTORY`); older ones are deleted as new ones arrive.
+- A new text item is added only when its text differs from the latest item; a new image item only when its SHA-256 hash differs from the latest image (this avoids duplicates and ends echo loops).
+- Keeps the latest 50 items (`MAX_HISTORY`), text and images together; older ones are deleted as new ones arrive.
 - Rejects text longer than `MAX_CHARS` (100,000 characters) with HTTP 413.
 - A lock around writes keeps the "is it new?" check and the insert consistent when two requests arrive together.
 - The database file is created with owner-only permissions (`chmod 600` in code, plus `UMask=0077` in the service).
@@ -94,47 +95,60 @@ Trust: the laptop runs a private certificate authority (mkcert). The server's ce
   - The notification is sent only after the database transaction has been committed, so a client that reacts to it always finds the new item.
   - Limits: at most 20 simultaneous connections (extra ones are closed with code 1013); a client that does not accept a message within 2 seconds is dropped.
   - Messages sent by clients after authentication are ignored; the channel is push-only.
-  - A failed notification never fails the upload. The upload endpoints run in worker threads, and `anyio.from_thread.run` hands the notification to the async event loop.
+  - A failed notification never fails the upload. Text uploads run in worker threads and image uploads in the async event loop; both notify only after their database transaction has committed.
 
-### 4.2 Laptop clients — `client/post.py`, `client/receive.py`, `client/register.py`
-All three read their settings from `client/config.py`, which loads `~/.config/clipbridge/client.json` (server address, device ID, token). That file is created by `register.py` with owner-only permissions (`0600`, folder `0700`). A missing, empty or broken file is treated as "no settings yet" instead of crashing.
+### 4.2 Laptop clients — `client/post.py`, `client/receive.py`, `client/register.py`, `client/wlclip.py`
+All of them read their settings from `client/config.py`, which loads `~/.config/clipbridge/client.json` (server address, device ID, token). That file is created by `register.py` with owner-only permissions (`0600`, folder `0700`). A missing, empty or broken file is treated as "no settings yet" instead of crashing.
+
+**`wlclip.py` (the Wayland clipboard adapter, added in 0.7.0):** every call to `wl-paste` and `wl-copy` lives here, so a Windows or X11 adapter can replace it later without touching the rest. It lists the formats the clipboard offers, reads text or an image (never more than 10 MB), writes text or an image, converts images to PNG, and remembers which image bytes the receiver has just written.
 
 **`post.py`:**
-- Reads the new clipboard text from standard input.
-- Ignores empty text.
-- Sends it to the server with the token in the `Authorization` header, using only Python's standard library (`urllib`), so it needs no virtual environment. HTTPS certificates are verified against the system trust store.
+- Started by the `clipbridge-watcher` service (see 4.4), which runs `wl-paste --watch python <repo>/client/post.py` (no `--type`, so it reacts to every clipboard change, not just text).
+- Reads and discards what `wl-paste` pipes in, and asks the adapter what the clipboard offers:
+  1. any plain text (`text/plain…`, or the X11 names `UTF8_STRING`, `STRING`, `TEXT`) → send the **text**;
+  2. otherwise an image (PNG, then JPEG, WebP, GIF in that order of preference) → send the **image**, if it is 10 MB or smaller;
+  3. anything else (file lists and so on) → ignore.
+  Text wins when both are offered, which keeps text copied from web pages and spreadsheets working.
+- An image whose bytes are the ones the receiver just wrote (within 60 seconds) is not sent back.
+- Sends with the token in the `Authorization` header, using only Python's standard library (`urllib`), so it needs no virtual environment. HTTPS certificates are verified against the system trust store.
 - On failure, prints a message to stderr and exits without crashing.
-- Started by the `clipbridge-watcher` service (see 4.4), which runs `wl-paste --type text --watch python <repo>/client/post.py`.
 
 **`receive.py`:**
-- Connects to `wss://…/api/v1/sync`, sends the token as the first message, and then fetches `/api/v1/text/latest` over HTTPS right after connecting and on every notification.
+- Connects to `wss://…/api/v1/sync`, sends the token as the first message, and then fetches `/api/v1/latest` over HTTPS right after connecting and on every notification.
 - On first contact it only remembers the current `seq` and does not touch the clipboard.
-- When `seq` changes and the text is not empty and differs from the current laptop clipboard, it writes the text with `wl-copy`.
+- For a **text** item that is not empty and differs from the current laptop clipboard, it writes the text with `wl-copy`.
+- For an **image** item it skips the write if the clipboard already holds an image with the same hash; otherwise it downloads the image, converts JPEG, WebP and GIF to PNG, notes the resulting bytes (so `post.py` will not echo them), and writes them with `wl-copy --type image/png`.
+- **Why PNG:** `wl-copy` offers only one format, and many applications (browser uploads, chat apps) only accept `image/png` from the clipboard. A JPEG offered alone could not be pasted there. The server keeps the original; only the laptop clipboard copy is converted.
+- Conversion uses Pillow: it applies the camera's EXIF rotation, keeps only the first frame of animated images, refuses pictures over 100 million pixels, and falls back to the original bytes if Pillow is missing or the conversion fails.
 - If the connection fails or drops, it retries with exponential backoff (1 s, 2 s, 4 s, ... up to 15 s) and catches up after reconnecting. It re-reads the settings file on every attempt, so a new pairing is picked up without a restart.
-- Needs the `websockets` library, so it runs in its own virtual environment (`client/.venv`, packages listed in `client/requirements.txt`).
+- Needs the `websockets` and `pillow` libraries, so it runs in its own virtual environment (`client/.venv`, packages listed in `client/requirements.txt`).
 - Started by the `clipbridge-receiver` service (see 4.4).
-- **Loop prevention:** writing to the clipboard triggers `post.py`, which posts the same text again. The server ignores text identical to the latest, so `seq` does not change and the loop ends. The receiver also skips the write when the clipboard already holds that text.
+- **Loop prevention:** writing to the clipboard triggers `post.py`, which would send the same content again. For text the server ignores text identical to the latest, so `seq` does not change; the receiver also skips the write when the clipboard already holds that text. For images the server ignores an identical hash, and because the converted PNG differs from the stored original, the receiver also leaves a short-lived marker (`~/.cache/clipbridge/applied.json`, owner-only) that `post.py` checks.
 
 **`register.py`:**
 - Asks for the pairing code, sends it with the laptop's host name to `POST /api/v1/devices/pair` and saves the returned token in `client.json`.
 - Optional argument: the server address (default from the settings file or `https://localhost:8000`).
 
 ### 4.3 Tablet page — served by the server at `/`
-- A single HTML page with a pairing screen, and (once paired) an editable text box, a **Send to laptop** button, a **Copy** button, a history list, a connection status line and a **Forget this device** link.
+- A single HTML page with a pairing screen, and (once paired) an image panel, an editable text box, **Send to laptop**, **Copy**, **Send an image…** and **Copy image** buttons, a history list, a message line, a connection status line and a **Forget this device** link.
 - **Pairing screen:** shown when the browser has no token. The user types the 6-digit code and a device name. The returned token is stored in the browser's `localStorage`, which belongs to the page's address.
 - Every request carries the token. A `401` answer means the token is no longer valid, so the page forgets it and shows the pairing screen again.
-- Opens a WebSocket to `/api/v1/sync` and sends the token as its first message (browsers cannot set headers on a WebSocket, and a token in the URL could end up in logs). Each notification makes the page fetch `/api/v1/text/latest` and update the box when `seq` changed, but not while the user has the box focused (so typing is not overwritten).
+- Opens a WebSocket to `/api/v1/sync` and sends the token as its first message (browsers cannot set headers on a WebSocket, and a token in the URL could end up in logs). Each notification makes the page fetch `/api/v1/latest` and show the item when `seq` changed, but not while the user has the text box focused (so typing is not overwritten).
 - The status line shows "connected" or "reconnecting". On disconnect the page reconnects with exponential backoff (1 s up to 15 s).
 - Because a notification can arrive while the user is typing, the page also re-checks the latest item when the box loses focus, when the tab becomes visible again, and after every reconnect.
-- **Send to laptop** posts the box content to `POST /api/v1/text`.
-- **Copy** uses the modern clipboard API (the page is now a secure context over HTTPS) and falls back to `document.execCommand('copy')`.
-- **History list:** reloaded whenever `seq` changes. Each entry shows the time and a short preview. Tapping an entry fetches its full text into the box. This does not change which item is the latest.
+- **Text:** **Send to laptop** posts the box content to `POST /api/v1/text`. **Copy** uses the modern clipboard API (the page is a secure context over HTTPS) and falls back to `document.execCommand('copy')`.
+- **Images (added in 0.7.0):**
+  - An image cannot be loaded with a plain `<img src>`, because that request cannot carry the token. The page fetches the bytes with the token and shows them from a browser-memory object URL.
+  - **Copy image** writes the picture to the tablet clipboard with the Clipboard API, which only accepts PNG, so other formats are first redrawn as PNG on a canvas (an animated GIF becomes its first frame). If the browser refuses, the page asks the user to long-press the image and choose Copy image. **Save** downloads the picture.
+  - **Send an image…** opens the file picker or camera. The page checks the type (PNG, JPEG, WebP, GIF) and the 10 MB limit before uploading the raw bytes to `POST /api/v1/image`. Pasting an image into the page (long-press, Paste) uploads it too, where the keyboard passes the image on.
+  - A message line reports the result ("Image sent to laptop.", "Image too large.", and so on).
+- **History list:** reloaded whenever `seq` changes. Each entry shows the time and a short preview, or "image · size" for pictures. Tapping an entry fetches it into the page. This does not change which item is the latest.
 - **Forget this device** calls `DELETE /api/v1/devices/me` (so the server removes the device record) and then clears the token from the browser.
 - The history list is built as plain text (`textContent`, never `innerHTML`), so copied text that contains HTML or script cannot run inside the page.
 
 ### 4.4 Services — `systemd/`
 - `clipbridge-server.service` runs the FastAPI server with the venv's uvicorn on `0.0.0.0:8000` with `--ssl-keyfile` and `--ssl-certfile`; restarts on failure; `UMask=0077` so files it creates are private to the user. `ExecStartPre=-…/scripts/make-cert.sh` issues a fresh certificate for the laptop's current addresses on every start (the leading `-` means a certificate problem does not stop the server).
-- `clipbridge-watcher.service` runs `wl-paste --type text --watch` with `client/post.py`; always restarts, so it recovers if it starts before the Wayland session is ready.
+- `clipbridge-watcher.service` runs `wl-paste --watch` with `client/post.py`; always restarts, so it recovers if it starts before the Wayland session is ready.
 - `clipbridge-receiver.service` runs `client/receive.py` with the Python from `client/.venv`; always restarts, and starts after the server.
 - All three are user services (`systemctl --user ...`) installed from `~/.config/systemd/user/`, enabled at login.
 - Wayland variables are passed to systemd with `dbus-update-activation-environment` in the Hyprland config.
@@ -150,25 +164,53 @@ All three read their settings from `client/config.py`, which loads `~/.config/cl
 - **`scripts/make-cert.sh`:** asks mkcert for a server certificate listing `localhost`, `127.0.0.1`, `::1`, the host name and the laptop's current global IPv4 addresses. Key and certificate are stored in `~/.config/clipbridge/certs/` (outside the repository, key mode `0600`).
 - **Certificate authority (mkcert):** created with `mkcert -install`. The CA's public certificate is installed on the tablet as a user CA certificate (and its SHA-256 fingerprint compared with the laptop's after transfer). The CA's **private key stays in mkcert's folder on the laptop and must never be copied or committed**: whoever holds it can create certificates that the laptop and tablet will trust for any site.
 
+### 4.6 Image handling (added in 0.7.0)
+The image logic is in `server/images.py` (limits, type and size checks, paths) and `server/main.py` (endpoints and database).
+
+**Limits (constants in `server/images.py`):**
+
+| Limit | Value | Why |
+|---|---|---|
+| Formats | PNG, JPEG, WebP, GIF | Common formats that browsers and Android handle. No SVG: it can contain script. |
+| Size per image | 10 MB | Fits screenshots and typical photos; bounds memory, disk and transfer time. |
+| Pixels per image | 40 megapixels (width × height) | A tiny file can claim enormous dimensions and exhaust memory when decoded; a 12 MP phone photo fits easily. |
+| Total stored images | 200 MB | 50 history items of 10 MB each could otherwise fill the disk. Oldest images are dropped first. |
+
+**Upload pipeline (`POST /api/v1/image`):**
+1. The token is checked. The body is the raw image bytes (no Base64, no JSON).
+2. A `Content-Length` over the limit is refused immediately; the body is streamed to a temporary file in `server/data/images/tmp/` chunk by chunk while its SHA-256 hash and size are computed, and the upload is cut off as soon as it passes 10 MB (this also catches a lying `Content-Length`). The picture is never held in memory.
+3. The type is decided from the file's first bytes (its "magic number"), never from the `Content-Type` header or a file name. Anything that is not PNG, JPEG, WebP or GIF is refused with `415`.
+4. The width and height are read from the file header without decoding the picture (for each of the four formats). An unreadable header is refused with `415`, and more than 40 megapixels with `413`.
+5. Under the write lock, in one transaction: an upload identical to the latest image changes nothing; otherwise the file is moved to its final place, a row is inserted, history is cut to 50 items, the total-size cap is applied (oldest image rows first) and files no longer referenced are deleted.
+6. After the commit the server notifies the WebSocket clients.
+- Any failure or disconnect removes the temporary file; leftovers of a crash are deleted at server start.
+
+**Storage:** files live in `server/data/images/` (folder mode `0700`, files `0600` through the service umask), named `<sha256>.<ext>`, so the same picture is stored once however many items refer to it. A file is deleted only when no retained item refers to it, whether the item was pushed out by a new image or by a new text. File names never come from the client, so there is no path traversal. The folder is ignored by git (`server/data/`).
+
+**Serving (`GET /api/v1/history/{seq}/content`):** requires a token and answers only for image items. The response is sent with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` and `Cache-Control: private, no-store`, so a crafted file cannot be taken for a web page and private pictures are not cached.
+
 ---
 
-## 5. API (v0.6.0)
+## 5. API (v0.7.0)
 
 | Method | Path | Purpose | Auth | Response |
 |---|---|---|---|---|
 | POST | `/api/v1/devices/pair` | Exchange a pairing code for a device token. Body: `{"code": "123456", "device_name": "..."}` | pairing code | `{"device_id", "token"}`; `401` if the code is wrong or expired |
 | DELETE | `/api/v1/devices/me` | Remove the calling device | token | `{"removed": true}` |
 | POST | `/api/v1/text` | Send new text. Body: `{"text": "..."}` | token | `{"seq": n, "text": "..."}` (413 if too large) |
-| GET | `/api/v1/text/latest` | Get the latest text | token | `{"seq": n, "text": "..."}` |
-| GET | `/api/v1/history` | List recent items, newest first. Optional `limit` (1–50) | token | `[{"seq", "preview", "length", "created_at"}, ...]` |
+| POST | `/api/v1/image` | Send an image. Body: the raw image bytes | token | `{"seq", "kind": "image", "mime", "size"}`; `413` too large (bytes or pixels), `415` not a valid PNG, JPEG, WebP or GIF |
+| GET | `/api/v1/latest` | Describe the latest item of any kind | token | `{"seq", "kind", "mime", "size", "sha256", "text"}`; `text` is present only for text items |
+| GET | `/api/v1/text/latest` | Get the latest text (older endpoint, kept for compatibility) | token | `{"seq": n, "text": "..."}`; the text is empty when the latest item is an image |
+| GET | `/api/v1/history` | List recent items, newest first. Optional `limit` (1–50) | token | `[{"seq", "kind", "mime", "size", "preview", "length", "created_at"}, ...]` |
 | GET | `/api/v1/history/{seq}` | Get the full text of one item | token | `{"seq", "text", "created_at"}` (404 if not found) |
+| GET | `/api/v1/history/{seq}/content` | Download the bytes of an image item | token | the image, with its own `Content-Type`; `404` for text items or missing files |
 | WS | `/api/v1/sync` | Receive notifications about newly accepted items | token in the first message | Server sends `{"seq": n}` after authentication and after each new item. Closed with 1008 if not authenticated within 5 s or if the handshake checks fail; 1013 when 20 clients are already connected. |
 | GET | `/` | Tablet web page (contains no clipboard data) | none | HTML |
 
 - Token authentication for HTTP uses the header `Authorization: Bearer <token>`. Failures answer `401` with `WWW-Authenticate: Bearer`.
-- `preview` is the first 100 characters of the text; `length` is the full length, so a client can tell when the preview is cut short.
+- `preview` is the first 100 characters of a text item (empty for images); `length` is the full text length, so a client can tell when the preview is cut short. `size` is the image size in bytes (0 for text).
 - `created_at` is a UTC timestamp in ISO 8601 format.
-- WebSocket messages never contain the clipboard text, only the sequence number. Clients fetch content over HTTPS.
+- WebSocket messages never contain clipboard content, only the sequence number. Clients fetch content over HTTPS.
 - The server speaks only HTTPS / WSS. Plain HTTP was removed in 0.6.0.
 - The `/api/v1/` prefix is kept so the API can change later without breaking old clients.
 
@@ -183,17 +225,17 @@ All three read their settings from `client/config.py`, which loads `~/.config/cl
 | Browser page instead of an Android app for now | Reaches a working result fast and avoids Android's background clipboard limits. |
 | Polling until 0.4.0 | Simplest thing that works; replaced by WebSockets in 0.5.0. |
 | `wl-paste --watch` for clipboard detection | Built into `wl-clipboard`; no custom Wayland code needed. |
-| Clipboard code kept in its own client script | Other platforms (Windows, X11) can get their own adapter later without touching the server. |
+| Clipboard code kept in its own adapter (`client/wlclip.py`) | Other platforms (Windows, X11) can get their own adapter later without touching the rest. |
 | Latest item kept in memory until 0.3.0 | Smallest possible first version; replaced by SQLite in 0.4.0. |
 | Version history in `CHANGELOG.md`, reasons in `DESIGN.md` | Changelog says *what* changed; this file says *why*. |
 | One version number for software and design document | Avoids confusion; both are bumped together at each release. |
 | systemd user services | Manual start/stop/restart, automatic restart on crash, and logs through journalctl. |
 | Receiver polled the server until 0.4.0 | Simplest approach that worked; replaced by WebSocket notifications in 0.5.0. |
-| Loop prevention by server dedup plus receiver check | Identical text never bumps `seq`, and the receiver never rewrites a clipboard that already matches. |
-| Receiver does not apply the existing text at startup | Starting the service must never overwrite what the user just copied. |
+| Loop prevention by server dedup plus receiver check | Identical content never bumps `seq`, and the receiver never rewrites a clipboard that already matches. |
+| Receiver does not apply the existing item at startup | Starting the service must never overwrite what the user just copied. |
 | SQLite for history (standard library, no new dependency) | Simple, a single file, survives restarts, enough for one user. |
 | `seq` uses `AUTOINCREMENT` | Numbers are never reused after old rows are deleted, so "has `seq` changed?" stays reliable across restarts. |
-| History list shows previews; full text is fetched on demand | Keeps responses small, as in the original design. |
+| History list shows previews; full content is fetched on demand | Keeps responses small, as in the original design. |
 | Tapping a history item does not change the latest item | Looking at old items must never overwrite the laptop clipboard by accident; the user can still press Send. |
 | History rendered as plain text in the page | Clipboard content is untrusted and may contain HTML or script. |
 | Database file is owner-only (`chmod 600` and `UMask=0077`) | The file holds recent clipboard content in readable form, possibly including secrets. |
@@ -203,7 +245,7 @@ All three read their settings from `client/config.py`, which loads `~/.config/cl
 | Exponential backoff on reconnect (1 s up to 15 s) | Avoids a reconnect storm when the server is down or restarting. |
 | Cap of 20 WebSocket clients and a 2 s send timeout | Bounded resources; one slow or dead client cannot block the others. |
 | Page re-checks on blur, on tab visibility and on reconnect | Without polling, a notification received while typing would otherwise be missed. |
-| Receiver runs in its own virtual environment | The standard library has no WebSocket client, so it needs the `websockets` package; the venv keeps it separate from the system Python. |
+| Receiver runs in its own virtual environment | The standard library has no WebSocket client, so it needs the `websockets` package (and `pillow` for images); the venv keeps them separate from the system Python. |
 | Pairing: a short code exchanged for a personal token per device | No long secret to type on a tablet, and each device can be revoked on its own; matches the original design. |
 | Codes are 6 digits, valid 2 minutes, single use, one at a time; 5 wrong guesses wipe them | Six digits alone could be guessed; expiry and the attempt limit make guessing impractical. |
 | Pairing is started from a terminal command on the laptop | Only someone who can run commands as the laptop's user can start it. |
@@ -220,6 +262,19 @@ All three read their settings from `client/config.py`, which loads `~/.config/cl
 | The CA's private key stays on the laptop, outside the repository | Whoever holds it can impersonate any site to devices that trust the CA. |
 | CA certificate copied to the tablet over the local network, then its fingerprint is compared | The copy channel is not authenticated; the fingerprint check detects tampering. |
 | Laptop client settings in `~/.config/clipbridge/client.json` (mode 0600) | Removes the hard-coded address and gives the token one private place. |
+| Images share the 50-item history with text | One timeline, one `seq`, and the existing notification and retention logic keep working. |
+| Images are raw binary uploads, stored as files; the database holds only metadata | No Base64 growth, no large blobs in SQLite; as in the original design. |
+| Files are named by their SHA-256 hash and deleted only when no retained item refers to them | The same picture is stored once, names never come from the client, and orphans are cleaned up safely. |
+| The type is decided from the file's first bytes, never from the header or file name | A client can claim anything; the bytes cannot lie about being a PNG. |
+| No SVG | An SVG is a document that can contain script. |
+| Limits of 10 MB, 40 megapixels and 200 MB in total | Bounded memory, disk and decoding cost; a small file can still claim huge dimensions (decompression bomb), so the pixel count is read from the header. |
+| The server never decodes images | Image decoders are a common source of vulnerabilities; the server only checks headers and stores bytes. |
+| Images are served with `nosniff`, a locked-down CSP and `no-store` | A crafted file must not be taken for a web page, and private pictures must not be cached. |
+| The watcher runs without `--type text` and `post.py` decides what to send; text wins over image | Images can only be seen if every clipboard change is examined; text-first keeps copies from web pages and spreadsheets (which offer both) as text. |
+| Received images are converted to PNG on the laptop, not on the server or the tablet | Many apps only paste `image/png`, and `wl-copy` offers one format. A PNG of a photo is several times larger, which would break the upload limit if converted before sending, and the server should not decode untrusted images. |
+| The receiver leaves a short-lived marker of the bytes it wrote | A converted PNG differs from the stored original, so server-side hashing alone cannot recognise the echo. |
+| The tablet page fetches images with the token and shows an object URL | A plain `<img src>` request cannot carry the token. |
+| The tablet converts to PNG only for its own clipboard (Copy image) | The browser Clipboard API accepts only PNG; the original is untouched. |
 
 ---
 
@@ -236,27 +291,36 @@ All three read their settings from `client/config.py`, which loads `~/.config/cl
 - **Device management (tested 20 Nov 2026):** `devices.py` lists and removes devices; "Forget this device" removes the server record; a removed device is refused afterwards.
 - **WebSocket checks (tested 20 Nov 2026):** the page and the receiver still connect; a handshake with a foreign `Origin` is rejected with HTTP 403; the host and origin helper functions give the expected results for IP, `localhost`, foreign host names and a missing header.
 - **TLS (tested 20 Nov 2026):** `curl`, Python and the laptop browser trust the server certificate without warnings; plain HTTP on the port no longer works; `wss://` works; the tablet, after installing the CA and checking its fingerprint, opens the page without a warning, pairs, syncs in both directions and shows the Copy button working.
+- **Image storage and API (tested 23 Nov 2026):** an upload comes back byte for byte identical; the download carries `nosniff` and the other safety headers; uploading the same picture twice returns the same `seq`; a text file renamed to `.png` and an SVG are refused with `415`; an image over 10 MB is refused with `413`; a request without a token gets `401`; stored files are `-rw-------`, the temporary folder is empty afterwards, and a file disappears once its item is pushed out of the history; an existing text history survives the database upgrade.
+- **Laptop images (tested 23 Nov 2026):** an image copied on the laptop (a screenshot, or Copy image in a browser) reaches the server as an image item; an image uploaded by another device is put into the laptop clipboard; there is no echo loop; text copied from a web page still goes as text.
+- **Tablet images (tested 23 Nov 2026):** the tablet shows images from the laptop, sends photos and screenshots to the laptop, lists images in the history and saves them.
+- **PNG conversion (tested 23–26 Nov 2026):** a JPEG photo sent from the tablet could not be pasted on the laptop while it was offered as `image/jpeg` only; after conversion to PNG the clipboard offers `image/png` and the paste works; the history shows one entry (no duplicate PNG), and portrait photos keep their orientation.
+- **Image hardening (tested 26 Nov 2026):** a tiny PNG claiming 30,000 × 30,000 pixels is refused with `413`; a PNG with a broken header is refused with `415`; an upload cut off half-way leaves nothing in the temporary folder; uploading about 22 images of 9.5 MB keeps the stored total under 200 MB by dropping the oldest.
 
 ---
 
-## 8. Known limitations and risks (v0.6.0)
+## 8. Known limitations and risks (v0.7.0)
 
-- **Every paired device has full access.** It can read all 50 history items and put text into the laptop clipboard. There are no per-device permissions.
+- **Every paired device has full access.** It can read all 50 history items (text and images) and put content into the laptop clipboard. There are no per-device permissions.
 - **Tokens never expire or rotate.** A lost device must be removed by hand (`devices.py remove`).
 - **The certificate lists the IP addresses the laptop had when the server started.** If the laptop joins the hotspot after the server started, the tablet will refuse the certificate until `systemctl --user restart clipbridge-server` re-issues it.
 - **The tablet's pairing belongs to the address it was made at.** If the laptop's IP changes, the browser treats the new address as a new site and the tablet has to be paired again. The CA stays trusted.
 - **The certificate authority's private key is the most sensitive file in the project.** The tablet and the laptop trust anything it signs. It must stay on the laptop, must not be backed up to cloud storage and must not be committed. Android shows a standing "network may be monitored" notice for any user-installed CA.
 - **The pairing endpoint is reachable by anyone who can reach the server.** It is protected by the code, the 2-minute lifetime and the 5-attempt limit. A hostile device can burn a code (5 wrong guesses wipe it), which only costs the user a new code.
 - **No `Host` check on the plain HTTP endpoints.** A DNS-rebinding page could load the (data-free) page or try pairing codes within the attempt limit, but cannot read data without a token.
-- **No rate limit on the data endpoints.** A paired device could flood the server (each text is limited to 100,000 characters).
-- **History is stored unencrypted on disk.** The file is readable only by the owner, but anything copied (including passwords) stays there until it is pushed out by newer items or the file is deleted. There is no delete button yet.
+- **No rate limit on the data endpoints.** A paired device could flood the server (each text is limited to 100,000 characters, each image to 10 MB; the 200 MB image cap bounds the disk use).
+- **History and pictures are stored unencrypted on disk.** The database and the image folder are readable only by the owner, but anything copied (including passwords or screenshots of them) stays there until it is pushed out by newer items or deleted. There is no delete button yet.
 - **Everything copied is sent**, with no filtering. Do not copy secrets you would not want on the tablet.
+- **Images are limited to PNG, JPEG, WebP and GIF, 10 MB and 40 megapixels.** Larger or other pictures are refused. The tablet browser and the laptop applications still decode every accepted picture, and Pillow decodes it on the laptop when converting, so Pillow should be kept up to date. Only paired devices can send images.
+- **Received images reach the laptop clipboard as one format (PNG).** An application that wants JPEG from the clipboard will not get it, animated pictures keep only their first frame, and a very large photo becomes a much larger PNG in memory. The server keeps the original.
+- **Text wins over image.** If a copy offers both (some spreadsheet or office copies), only the text is sent.
+- **Copy image on the tablet depends on the browser.** It needs HTTPS and a tap, and it may be refused; the page then asks the user to long-press the image. Pasting an image into the page works only where the keyboard passes the image on.
 - **Re-running `register.py` on the laptop** creates a new device record and leaves the old one; remove it with `devices.py`.
 - **The server listens on all network interfaces** and starts at every login. Only paired devices get data, but the pairing endpoint stays reachable.
 - **Hyprland / Wayland only** for the laptop client.
 - **If the laptop sleeps or the server stops, syncing pauses.** Clients reconnect automatically and pick up the latest item, but intermediate items are not replayed (they remain visible in the history list).
 - **Other hotspots may block device-to-device traffic.** The current phone does not.
-- **The tablet page still needs a manual paste before Send.** Over HTTPS a "paste from clipboard" button is now technically possible but not built yet; fully automatic sending needs the Android app (0.8.0).
+- **Sending from the tablet still needs a tap.** The user pastes into the box or chooses an image, then taps Send. Over HTTPS a "paste from clipboard" button is now technically possible but not built yet; fully automatic sending needs the Android app (0.8.0).
 
 ---
 
@@ -272,7 +336,7 @@ Each step ends with a working system, a new version number, and a new `CHANGELOG
 | 0.4.0 ✅ | History | Done: last 50 text items in SQLite, history list on the tablet page, full text on demand. |
 | 0.5.0 ✅ | WebSockets | Done: push notifications replace polling; reconnect with backoff; catch-up on connect. |
 | 0.6.0 ✅ | Basic security | Done: pairing code and per-device tokens, enforced authentication (HTTP and WebSocket), device removal, `Origin`/`Host` checks, TLS with a private CA. |
-| 0.7.0 | Images | MIME-aware binary transfer, size limits, file cleanup. Now travels over TLS and requires a token. |
+| 0.7.0 ✅ | Images | Done: PNG, JPEG, WebP and GIF both ways; size, pixel and total limits; streaming upload; file cleanup; PNG conversion for the laptop clipboard; tablet shows, sends and copies images. |
 | 0.8.0 | Android app (Kotlin) | Replace (or complement) the browser page; test against Android background clipboard rules; certificate pinning received during pairing instead of installing a CA. |
 | 0.9.0 | Cross-platform | Windows clipboard adapter, mDNS discovery (also fixes the IP and certificate problem), workaround for hotspots that isolate devices. |
 | 1.0.0 | Public release | README, licence, install instructions. |
@@ -290,12 +354,23 @@ Each step ends with a working system, a new version number, and a new `CHANGELOG
 - How should the project handle hotspots that isolate clients (laptop as the hotspot, overlay network, relay)?
 - Should users be able to exclude certain content or apps from syncing?
 - Should history be browsable from the laptop too, and should there be a way to delete items or clear history?
-- Should the plain HTTP endpoints also check the `Host` header, and should the data endpoints be rate-limited?
+- Should the plain HTTP endpoints also check the `Host` header, and should the data endpoints (especially image uploads) be rate-limited?
+- Should the tablet page get a "Paste & send" button that reads the tablet clipboard (text or image) with one tap?
+- Could the laptop clipboard offer an image in several formats (PNG and the original) with a tool that can set more than one type?
 - How should the project be packaged so that friends on other systems can set up the server and the CA without manual steps?
 
 ---
 
 ## 11. Change record
+
+### 0.7.0 — 26 Nov 2026
+- **Decision changed:** the content types ClipBridge carries (was text only).
+- **Previous decision:** text only; images were planned for 0.7.0 and postponed twice (once in favour of history).
+- **New decision:** images (PNG, JPEG, WebP, GIF) travel in both directions next to text, share the 50-item history, and are stored as files named after their SHA-256 hash. The laptop clipboard adapter becomes its own module, the watcher examines every clipboard change, and received images are converted to PNG for the laptop clipboard. The tablet page shows, sends, copies and saves images.
+- **Reason:** copying screenshots and photos between the laptop and the tablet is a core part of the original problem. The limits (10 MB, 40 megapixels, 200 MB in total, types decided from the bytes, no SVG, no decoding on the server) keep the new upload path from becoming a new attack surface.
+- **Impact:** new `server/images.py`, `client/wlclip.py`; new endpoints `POST /api/v1/image`, `GET /api/v1/latest` and `GET /api/v1/history/{seq}/content`; the history list now reports `kind`, `mime` and `size`; four new database columns added automatically; new folder `server/data/` (ignored by git); `post.py`, `receive.py`, the tablet page and `server/main.py` changed; the watcher service no longer uses `--type text`; the client venv needs `pillow`.
+- **Compatibility:** `/api/v1/text/latest` and `POST /api/v1/text` still work. An existing database is upgraded on start and its items become text items. The laptop needs `pip install -r client/requirements.txt` in `client/.venv`, and the watcher unit must lose `--type text`. The tablet only needs a page reload.
+- **Status:** implemented.
 
 ### 0.6.0 — 20 Nov 2026
 - **Decision changed:** the server no longer trusts anyone on the network (was open, plain HTTP).
