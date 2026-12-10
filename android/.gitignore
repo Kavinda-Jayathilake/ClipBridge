@@ -1,0 +1,21 @@
+# Gradle and build output
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Machine-specific settings (SDK path)
+local.properties
+
+# Android Studio
+.idea/
+*.iml
+.kotlin/
+
+# APKs and signing keys (never commit keys)
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# OS junk
+.DS_Store
