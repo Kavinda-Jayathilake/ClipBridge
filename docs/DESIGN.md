@@ -1,7 +1,7 @@
 # ClipBridge — Design
 
-**Version:** 0.7.0 (same number as the software; see `CHANGELOG.md`)  
-**Date:** 26 November 2026  
+**Version:** 0.8.0-dev (work in progress; the last release is 0.7.0; same numbering as the software, see `CHANGELOG.md`)  
+**Date:** 10 December 2026  
 **Repository status:** private
 
 > Guiding rule: *first do it, then do it right, then make it better.*
@@ -19,12 +19,12 @@ The longer-term goal is to make it useful for anyone with the same problem: any 
 
 ---
 
-## 2. Current scope (v0.7.0)
+## 2. Current scope (released v0.7.0; Android app in progress)
 
 | Included | Not included yet |
 |---|---|
 | Text and images (PNG, JPEG, WebP, GIF; up to 10 MB each) | Other content types (files, rich text); keeping GIF animation on the clipboard |
-| Both directions: laptop ↔ tablet (the tablet sends by pasting into the page and tapping Send, or by choosing / pasting an image) | Automatic sending from the tablet (needs the Android app) |
+| Both directions: laptop ↔ tablet (the tablet sends by pasting into the page and tapping Send, or by choosing / pasting an image) | Automatic sending from the tablet (not possible on Android 10 and newer; the app will offer a one-tap tile instead, see 4.7) |
 | Last 50 items (text and images) kept on the server and listed on the tablet page | Browsing or picking history items from the laptop |
 | Browser page on the tablet | Native Android app |
 | WebSocket push notifications: instant updates, automatic reconnect | |
@@ -37,6 +37,8 @@ The longer-term goal is to make it useful for anyone with the same problem: any 
 | Manual server IP entry | Automatic discovery (mDNS) |
 | systemd user services (start/stop/restart) | Settings file for the server (limits, port) |
 | Laptop client settings file (`client.json`) | |
+
+> **0.8.0 in progress:** the Android clipboard experiments are finished and the app design is decided (section 4.7). The app itself is not built yet, so nothing in this table has changed.
 
 ---
 
@@ -71,6 +73,8 @@ Notifications: the WebSocket carries only a small message, `{"seq": n}`. The con
 Pairing: on the laptop, `server/pair.py` prints a 6-digit code valid for 2 minutes. The new device sends the code to `POST /api/v1/devices/pair` and receives a long random token, shown only once. The server keeps only a hash of the token. From then on the device sends the token with every request.
 
 Trust: the laptop runs a private certificate authority (mkcert). The server's certificate is signed by it, and the CA's public certificate is installed on the tablet and the laptop, so both verify the server without warnings.
+
+Android app (planned, see 4.7): the tablet app keeps a foreground service connected to the WebSocket and writes new items into the tablet clipboard automatically. Sending from the tablet is one tap on a Quick Settings tile, because Android only lets the app that has input focus read the clipboard.
 
 ---
 
@@ -189,6 +193,27 @@ The image logic is in `server/images.py` (limits, type and size checks, paths) a
 
 **Serving (`GET /api/v1/history/{seq}/content`):** requires a token and answers only for image items. The response is sent with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` and `Cache-Control: private, no-store`, so a crafted file cannot be taken for a web page and private pictures are not cached.
 
+### 4.7 Android app (0.8.0, in progress)
+**Status:** the toolchain works and the clipboard experiments are done. The app itself (pairing, sync) is not built yet. The project lives in `android/` (Kotlin, Jetpack Compose, built with Android Studio). The package is still the template's `com.example.myapplication` and will be renamed before the real app. The current code is a throwaway prototype used only for the experiments below.
+
+**What Android allows (measured 10 Dec 2026 on a Samsung Galaxy Tab S9 FE, Android 16, One UI 8.5):**
+
+| Experiment | Result |
+|---|---|
+| Read the clipboard on a button tap while the app is open | Works. No "pasted from clipboard" popup was seen. |
+| Clipboard-change listener | Only the app that has input focus is notified. A copy made in another app, including in the other half of split-screen, does not reach the listener. A copy made inside the app does, but the callback arrives **twice** for one change (same time, same text). |
+| Write the clipboard 10 seconds after leaving the app | Works; the text could be pasted in another app. (Tested from the app's own process, not yet from a foreground service.) |
+| Transparent activity that reads the clipboard when it gets window focus | Works when launched from `adb` and from a Quick Settings tile. No visible flicker; the other app stayed on screen. It also works while the activity is not exported. |
+| Quick Settings tile | The service registers correctly, but One UI did not list it in the tile edit screen; it appeared after `adb shell cmd statusbar add-tile`. |
+
+**Planned design (to be built in later steps):**
+- **Laptop → tablet is automatic.** A foreground service (with its required notification) stays connected to the WebSocket and writes each new item to the tablet clipboard.
+- **Tablet → laptop is one tap.** A Quick Settings tile **Send clipboard** starts `QuickSendActivity`, a transparent activity. When it gets window focus it reads the clipboard, uploads the text (images later) and closes. The same action will also be available as a button inside the app.
+- **Repeated change events are ignored.** The app compares new content with the last item it sent or applied (by hash), which also prevents echo loops.
+- **`QuickSendActivity` is not exported**, so other apps cannot trigger a clipboard read.
+- **Adding the tile.** Because One UI may hide the tile in its edit screen, the app should offer to add it itself (Android 13 and newer have an API for this; to be tested).
+- **Pairing and trust.** A pairing screen (server address and 6-digit code) stores the token in app-private storage. How the app trusts the server (certificate pinning during pairing, or the installed CA) is still open (section 10).
+
 ---
 
 ## 5. API (v0.7.0)
@@ -275,6 +300,11 @@ The image logic is in `server/images.py` (limits, type and size checks, paths) a
 | The receiver leaves a short-lived marker of the bytes it wrote | A converted PNG differs from the stored original, so server-side hashing alone cannot recognise the echo. |
 | The tablet page fetches images with the token and shows an object URL | A plain `<img src>` request cannot carry the token. |
 | The tablet converts to PNG only for its own clipboard (Copy image) | The browser Clipboard API accepts only PNG; the original is untouched. |
+| Build an Android clipboard prototype before the real app | Clipboard rules differ between Android versions and vendors; it is better to measure on the real tablet than to assume. |
+| Tablet → laptop through a Quick Settings tile that opens a transparent activity | Only the app with input focus can read the clipboard on Android 10 and newer; the activity gets focus for a moment and a tile can start it from any screen. Workarounds such as accessibility services or log reading would need broad permissions and are fragile. |
+| Laptop → tablet automatically through a foreground service | Writing the clipboard from the background was allowed in the experiment. |
+| Ignore repeated change events with the same content | The tablet reported one clipboard change twice; comparing with the last item is simple and also stops echo loops. |
+| `QuickSendActivity` is not exported | Any app that could start it could make ClipBridge read the clipboard and send it. |
 
 ---
 
@@ -296,6 +326,7 @@ The image logic is in `server/images.py` (limits, type and size checks, paths) a
 - **Tablet images (tested 23 Nov 2026):** the tablet shows images from the laptop, sends photos and screenshots to the laptop, lists images in the history and saves them.
 - **PNG conversion (tested 23–26 Nov 2026):** a JPEG photo sent from the tablet could not be pasted on the laptop while it was offered as `image/jpeg` only; after conversion to PNG the clipboard offers `image/png` and the paste works; the history shows one entry (no duplicate PNG), and portrait photos keep their orientation.
 - **Image hardening (tested 26 Nov 2026):** a tiny PNG claiming 30,000 × 30,000 pixels is refused with `413`; a PNG with a broken header is refused with `415`; an upload cut off half-way leaves nothing in the temporary folder; uploading about 22 images of 9.5 MB keeps the stored total under 200 MB by dropping the oldest.
+- **Android clipboard behaviour (tested 10 Dec 2026, Galaxy Tab S9 FE, Android 16, One UI 8.5):** an open app reads the clipboard on a button tap; the change listener is not called for copies made in other apps (including split-screen) and is called twice for a copy made inside the app; a delayed write after leaving the app works; a transparent activity started from `adb` or a Quick Settings tile reads the clipboard; the custom tile did not show in One UI's edit screen but could be added with `adb shell cmd statusbar add-tile`. Details in 4.7.
 
 ---
 
@@ -320,7 +351,10 @@ The image logic is in `server/images.py` (limits, type and size checks, paths) a
 - **Hyprland / Wayland only** for the laptop client.
 - **If the laptop sleeps or the server stops, syncing pauses.** Clients reconnect automatically and pick up the latest item, but intermediate items are not replayed (they remain visible in the history list).
 - **Other hotspots may block device-to-device traffic.** The current phone does not.
-- **Sending from the tablet still needs a tap.** The user pastes into the box or chooses an image, then taps Send. Over HTTPS a "paste from clipboard" button is now technically possible but not built yet; fully automatic sending needs the Android app (0.8.0).
+- **Sending from the tablet still needs a tap.** The user pastes into the box or chooses an image, then taps Send. Over HTTPS a "paste from clipboard" button is now technically possible but not built yet; the Android app (0.8.0) will make it one tap from any screen, but it cannot be fully automatic (see 4.7).
+- **Android only gives the clipboard to the app that has focus.** The app cannot notice a copy made in another app, so sending from the tablet stays a deliberate tap (the tile). Laptop → tablet is not affected.
+- **The Android results come from one device.** Other Android versions, phones and vendors may behave differently, and One UI's tile editor already differed from the documented behaviour.
+- **Not yet tested on Android:** a foreground service that keeps the WebSocket open for hours, and how battery optimisation affects it. The service also needs a visible notification.
 
 ---
 
@@ -337,7 +371,7 @@ Each step ends with a working system, a new version number, and a new `CHANGELOG
 | 0.5.0 ✅ | WebSockets | Done: push notifications replace polling; reconnect with backoff; catch-up on connect. |
 | 0.6.0 ✅ | Basic security | Done: pairing code and per-device tokens, enforced authentication (HTTP and WebSocket), device removal, `Origin`/`Host` checks, TLS with a private CA. |
 | 0.7.0 ✅ | Images | Done: PNG, JPEG, WebP and GIF both ways; size, pixel and total limits; streaming upload; file cleanup; PNG conversion for the laptop clipboard; tablet shows, sends and copies images. |
-| 0.8.0 | Android app (Kotlin) | Replace (or complement) the browser page; test against Android background clipboard rules; certificate pinning received during pairing instead of installing a CA. |
+| 0.8.0 🚧 | Android app (Kotlin) | Replace (or complement) the browser page; certificate pinning received during pairing instead of installing a CA. Planned sub-steps: (1) toolchain and empty app ✅; (2) clipboard experiments ✅; (3) design in this document ✅; (4) pairing screen and token storage; (5) laptop → tablet text through a foreground service; (6) tablet → laptop text through the tile; (7) images in both directions; (8) certificate trust (pinning); (9) polish and release. |
 | 0.9.0 | Cross-platform | Windows clipboard adapter, mDNS discovery (also fixes the IP and certificate problem), workaround for hotspots that isolate devices. |
 | 1.0.0 | Public release | README, licence, install instructions. |
 
@@ -345,7 +379,7 @@ Each step ends with a working system, a new version number, and a new `CHANGELOG
 
 ## 10. Open questions
 
-- Which Android version is on the tablet and the phone, and what clipboard access is allowed in the background?
+- Answered for the tablet (Android 16, One UI 8.5), see 4.7. Still open: the phone and other Android versions and vendors.
 - Should pairing also be possible with a QR code (a convenience on top of the 6-digit code)?
 - Should tokens expire or rotate, and should the server show a device list through the page?
 - How should the Android app trust the server: certificate pinning during pairing, the installed CA, or both?
@@ -358,10 +392,22 @@ Each step ends with a working system, a new version number, and a new `CHANGELOG
 - Should the tablet page get a "Paste & send" button that reads the tablet clipboard (text or image) with one tap?
 - Could the laptop clipboard offer an image in several formats (PNG and the original) with a tool that can set more than one type?
 - How should the project be packaged so that friends on other systems can set up the server and the CA without manual steps?
+- Can the app add its own Quick Settings tile with a system prompt on this tablet, since One UI's edit screen did not list it?
+- Does a foreground service survive battery optimisation and Doze for a full day on the tablet?
+- Which final package name and minimum Android version for the app?
 
 ---
 
 ## 11. Change record
+
+### 0.8.0 (in progress) — 10 Dec 2026
+- **Decision changed:** how the tablet sends clipboard content once the Android app exists (was: the app sends automatically).
+- **Previous decision:** the Android app would watch the tablet clipboard and send changes automatically.
+- **New decision:** laptop → tablet stays automatic (a foreground service writes the clipboard), but tablet → laptop is one tap on a Quick Settings tile that opens a short transparent activity, reads the clipboard while it has focus and uploads it. Repeated change events are ignored; the activity is not exported.
+- **Reason:** experiments on the Galaxy Tab S9 FE (Android 16) showed that only the app with input focus can read the clipboard and that the change listener never reports copies made in other apps, while writing from the background and reading from a tile-launched activity both work.
+- **Impact:** new folder `android/` with a prototype app (not part of any release yet); no server or API changes so far.
+- **Compatibility:** none; the browser page keeps working next to the app.
+- **Status:** experiments finished and documented; the app is not implemented yet.
 
 ### 0.7.0 — 26 Nov 2026
 - **Decision changed:** the content types ClipBridge carries (was text only).

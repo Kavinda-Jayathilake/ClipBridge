@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased] - 0.8.0 in progress
+
+### Added
+- `android/` project (Kotlin, Jetpack Compose): clipboard prototype app used for experiments on Android 16.
+
+### Documentation
+- DESIGN.md 0.8.0-dev: Android clipboard findings and app design (section 4.7).
+  Tablet to laptop will be one tap through a Quick Settings tile; laptop to tablet stays automatic.
+
 ## [0.7.0] - 2026-11-26
 ### Added
 - Images (PNG, JPEG, WebP, GIF) in both directions, next to text, in the same 50-item history
