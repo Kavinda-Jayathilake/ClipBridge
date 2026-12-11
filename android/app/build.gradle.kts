@@ -4,14 +4,14 @@ plugins {
 }
 
 android {
-    namespace = "com.example.myapplication"
+    namespace = "io.github.kavindajayathilake.clipbridge"
     compileSdk {
         version = release(37)
     }
 
     defaultConfig {
-        applicationId = "com.example.myapplication"
-        minSdk = 24
+        applicationId = "io.github.kavindajayathilake.clipbridge"
+        minSdk = 33
         targetSdk = 37
         versionCode = 1
         versionName = "1.0"

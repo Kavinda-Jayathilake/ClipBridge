@@ -1,4 +1,4 @@
-package com.example.myapplication
+package io.github.kavindajayathilake.clipbridge
 
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateListOf

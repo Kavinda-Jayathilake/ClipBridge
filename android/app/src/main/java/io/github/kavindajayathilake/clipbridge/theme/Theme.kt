@@ -1,4 +1,4 @@
-package com.example.myapplication.ui.theme
+package io.github.kavindajayathilake.clipbridge.theme
 
 import android.app.Activity
 import android.os.Build

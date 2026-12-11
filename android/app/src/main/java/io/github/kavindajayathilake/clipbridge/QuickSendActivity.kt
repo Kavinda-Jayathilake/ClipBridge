@@ -1,4 +1,4 @@
-package com.example.myapplication
+package io.github.kavindajayathilake.clipbridge
 
 import android.content.ClipboardManager
 import android.content.Context
