@@ -28,6 +28,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.runtime.LaunchedEffect
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.collectAsState
 
 @Composable
 fun PairingScreen() {
@@ -38,46 +44,35 @@ fun PairingScreen() {
     var code by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     var latestText by remember { mutableStateOf<String?>(null) }
-    var live by remember { mutableStateOf("") }
+    val syncStatus by SyncState.status.collectAsState()
+    val syncMessage by SyncState.message.collectAsState()
+    val notifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
 
     LaunchedEffect(token) {
-        val t = token ?: return@LaunchedEffect
-        var lastSeq = -1L
-        try {
-            runSync(address, t, onStatus = { live = it }) { seq ->
-                // The first notification after starting only records the current
-                // item, like receive.py: starting the app must not overwrite
-                // what you just copied.
-                if (lastSeq >= 0 && seq != lastSeq) {
-                    try {
-                        val l = withContext(Dispatchers.IO) { Api.latest(address, t) }
-                        if (l.kind == "text") {
-                            latestText = l.text
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE)
-                                    as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("ClipBridge", l.text))
-                            status = "New text from the laptop copied (#${l.seq})"
-                        } else {
-                            status = "New image #${l.seq} (images come later)"
-                        }
-                    } catch (e: UnauthorizedException) {
-                        throw e
-                    } catch (e: Exception) {
-                        status = "Fetch failed: ${e.message}"
-                    }
-                }
-                lastSeq = seq
+        val intent = Intent(context, SyncService::class.java)
+        if (token != null) {
+            if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
-        } catch (e: UnauthorizedException) {
-            Store.clear(context)
-            token = null
-            status = e.message ?: "Not paired"
+            context.startForegroundService(intent)
+        } else {
+            context.stopService(intent)
         }
+    }
+
+    LaunchedEffect(syncStatus) {
+        if (syncStatus == "rejected") token = null
     }
 
     Column(Modifier.safeDrawingPadding().padding(24.dp)) {
         if (token != null) {
             Text("Paired with $address")
+            Text("Background sync: $syncStatus")
+            Text(syncMessage)
             Spacer(Modifier.height(12.dp))
             Button(onClick = {
                 token?.let { t ->
