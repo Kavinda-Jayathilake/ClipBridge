@@ -34,7 +34,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme {
-                Surface(Modifier.fillMaxSize()) { ClipboardScreen() }
+                Surface(Modifier.fillMaxSize()) { PairingScreen() }
             }
         }
     }
