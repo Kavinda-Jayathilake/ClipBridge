@@ -42,4 +42,27 @@ object Api {
             c.disconnect()
         }
     }
+
+    fun latest(server: String, token: String): Latest {
+        val c = open(server.trimEnd('/') + "/api/v1/latest", "GET")
+        try {
+            c.setRequestProperty("Authorization", "Bearer $token")
+            if (c.responseCode == 401) throw UnauthorizedException()
+            if (c.responseCode !in 200..299) throw Exception("Server answered HTTP ${c.responseCode}")
+            val j = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+            return Latest(
+                j.optLong("seq"),
+                j.optString("kind", "text"),
+                j.optString("text", ""),
+                j.optLong("size")
+            )
+        } finally {
+            c.disconnect()
+        }
+    }
 }
+
+data class Latest(val seq: Long, val kind: String, val text: String, val size: Long)
+
+class UnauthorizedException :
+    Exception("This tablet is no longer paired (the server rejected its token)")
