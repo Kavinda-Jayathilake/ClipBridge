@@ -35,6 +35,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.layout.Row
+import android.app.StatusBarManager
+import android.content.ComponentName
+import android.graphics.drawable.Icon
 
 @Composable
 fun PairingScreen() {
@@ -102,6 +105,24 @@ fun PairingScreen() {
                     }
                 }
             }) { Text("Fetch latest from laptop") }
+
+            Spacer(Modifier.height(12.dp))
+            Button(onClick = {
+                val sbm = context.getSystemService(StatusBarManager::class.java)
+                sbm.requestAddTileService(
+                    ComponentName(context, SendTileService::class.java),
+                    "Send clipboard",
+                    Icon.createWithResource(context, R.drawable.ic_launcher_foreground),
+                    context.mainExecutor
+                ) { result ->
+                    status = when (result) {
+                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "Tile added."
+                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "The tile is already there."
+                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> "Tile not added."
+                        else -> "Could not add the tile (code $result)."
+                    }
+                }
+            }) { Text("Add 'Send clipboard' tile") }
 
             latestText?.let { txt ->
                 Spacer(Modifier.height(12.dp))
