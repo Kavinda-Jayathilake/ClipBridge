@@ -3,6 +3,9 @@ package io.github.kavindajayathilake.clipbridge
 import java.net.HttpURLConnection
 import java.net.URL
 import org.json.JSONObject
+import java.io.File
+
+const val MAX_IMAGE_BYTES = 10L * 1024 * 1024
 
 object Api {
     private fun open(url: String, method: String): HttpURLConnection {
@@ -11,6 +14,56 @@ object Api {
         c.connectTimeout = 5000
         c.readTimeout = 5000
         return c
+    }
+
+    fun downloadImage(server: String, token: String, seq: Long, dest: File) {
+        val c = open(server.trimEnd('/') + "/api/v1/history/$seq/content", "GET")
+        try {
+            c.readTimeout = 30000
+            c.setRequestProperty("Authorization", "Bearer $token")
+            if (c.responseCode == 401) throw UnauthorizedException()
+            if (c.responseCode !in 200..299) throw Exception("Server answered HTTP ${c.responseCode}")
+            var total = 0L
+            c.inputStream.use { input ->
+                dest.outputStream().use { out ->
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_IMAGE_BYTES) throw Exception("Image is over the 10 MB limit")
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            dest.delete()
+            throw e
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    fun sendImage(server: String, token: String, file: File, mime: String) {
+        val c = open(server.trimEnd('/') + "/api/v1/image", "POST")
+        try {
+            c.readTimeout = 30000
+            c.doOutput = true
+            c.setFixedLengthStreamingMode(file.length())
+            c.setRequestProperty("Content-Type", mime)
+            c.setRequestProperty("Authorization", "Bearer $token")
+            file.inputStream().use { input ->
+                c.outputStream.use { out -> input.copyTo(out) }
+            }
+            when (c.responseCode) {
+                401 -> throw UnauthorizedException()
+                413 -> throw Exception("Image too large for the server (10 MB, 40 megapixels)")
+                415 -> throw Exception("Not a supported image (PNG, JPEG, WebP or GIF)")
+                !in 200..299 -> throw Exception("Server answered HTTP ${c.responseCode}")
+            }
+        } finally {
+            c.disconnect()
+        }
     }
 
     /** Returns the new token, or throws with a readable message. */
@@ -54,7 +107,9 @@ object Api {
                 j.optLong("seq"),
                 j.optString("kind", "text"),
                 j.optString("text", ""),
-                j.optLong("size")
+                j.optLong("size"),
+                j.optString("mime", ""),
+                j.optString("sha256", "")
             )
         } finally {
             c.disconnect()
@@ -80,7 +135,13 @@ object Api {
     }
 }
 
-data class Latest(val seq: Long, val kind: String, val text: String, val size: Long)
-
+data class Latest(
+    val seq: Long,
+    val kind: String,
+    val text: String,
+    val size: Long,
+    val mime: String = "",
+    val sha256: String = ""
+)
 class UnauthorizedException :
     Exception("This tablet is no longer paired (the server rejected its token)")
