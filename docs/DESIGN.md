@@ -1,7 +1,7 @@
 # ClipBridge — Design
 
-**Version:** 0.8.0-dev (work in progress; the last release is 0.7.0; same numbering as the software, see `CHANGELOG.md`)  
-**Date:** 10 December 2026  
+**Version:** 0.8.0 (same number as the software; see `CHANGELOG.md`)  
+**Date:** 12 December 2026  
 **Repository status:** private
 
 > Guiding rule: *first do it, then do it right, then make it better.*
@@ -19,26 +19,26 @@ The longer-term goal is to make it useful for anyone with the same problem: any 
 
 ---
 
-## 2. Current scope (released v0.7.0; Android app in progress)
+## 2. Current scope (v0.8.0)
 
 | Included | Not included yet |
 |---|---|
 | Text and images (PNG, JPEG, WebP, GIF; up to 10 MB each) | Other content types (files, rich text); keeping GIF animation on the clipboard |
-| Both directions: laptop ↔ tablet (the tablet sends by pasting into the page and tapping Send, or by choosing / pasting an image) | Automatic sending from the tablet (not possible on Android 10 and newer; the app will offer a one-tap tile instead, see 4.7) |
+| Both directions: laptop ↔ tablet (the tablet sends by pasting into the page and tapping Send, or by choosing / pasting an image) | Automatic sending from the tablet (not possible on Android 10 and newer; the app sends with a one-tap Quick Settings tile, see 4.7) |
 | Last 50 items (text and images) kept on the server and listed on the tablet page | Browsing or picking history items from the laptop |
-| Browser page on the tablet | Native Android app |
+| Browser page on the tablet, and a native Android app (pairing, automatic receiving in the background, one-tap sending, text and images) | Android versions below 13; iOS |
 | WebSocket push notifications: instant updates, automatic reconnect | |
 | Device pairing with a 6-digit code; per-device tokens; every data endpoint and the WebSocket require a token | Token expiry or rotation; per-device permissions |
 | Device list and removal from the laptop; "Forget this device" on the tablet | QR-code pairing |
 | WebSocket `Origin` and `Host` checks | A `Host` check on the plain HTTP endpoints |
-| TLS (HTTPS / WSS) with a private local certificate authority | Certificate pinning (planned for the Android app) |
+| TLS (HTTPS / WSS) with a private local certificate authority; the Android app trusts only that CA, confirmed by comparing a fingerprint at pairing | Pinning to one server certificate (the app pins the CA instead) |
 | Image limits: type check on the real bytes, size, pixel count and total storage | Rate limits on uploads |
 | Hyprland / Wayland laptop | X11, Windows, macOS |
 | Manual server IP entry | Automatic discovery (mDNS) |
 | systemd user services (start/stop/restart) | Settings file for the server (limits, port) |
 | Laptop client settings file (`client.json`) | |
 
-> **0.8.0 in progress:** the Android clipboard experiments are finished and the app design is decided (section 4.7). The app itself is not built yet, so nothing in this table has changed.
+> **0.8.0:** the Android app (folder `android/`) is described in section 4.7. The server gained one public endpoint for the CA certificate (4.1, section 5); everything else on the server is unchanged.
 
 ---
 
@@ -74,7 +74,7 @@ Pairing: on the laptop, `server/pair.py` prints a 6-digit code valid for 2 minut
 
 Trust: the laptop runs a private certificate authority (mkcert). The server's certificate is signed by it, and the CA's public certificate is installed on the tablet and the laptop, so both verify the server without warnings.
 
-Android app (planned, see 4.7): the tablet app keeps a foreground service connected to the WebSocket and writes new items into the tablet clipboard automatically. Sending from the tablet is one tap on a Quick Settings tile, because Android only lets the app that has input focus read the clipboard.
+Android app (see 4.7): a foreground service keeps a WebSocket open and writes each new item (text or image) into the tablet clipboard automatically. Sending from the tablet is one tap on a Quick Settings tile, because Android only lets the app that has input focus read the clipboard. The app trusts only the CA it received and the user confirmed during pairing.
 
 ---
 
@@ -91,6 +91,7 @@ Android app (planned, see 4.7): the tablet app keeps a foreground service connec
 - The database file is created with owner-only permissions (`chmod 600` in code, plus `UMask=0077` in the service).
 - History and the latest item survive server restarts.
 - **Authentication (since 0.6.0):** a FastAPI dependency, `require_device`, checks the `Authorization: Bearer <token>` header on every data endpoint and answers `401` with `WWW-Authenticate: Bearer` otherwise. The page (`/`) and the pairing endpoint are open.
+- **CA endpoint (since 0.8.0):** `GET /api/v1/ca` returns the CA's public certificate as PEM text, without a token, so a new device can fetch it before it trusts anything. `server/cainfo.py` reads it from `~/.config/clipbridge/certs/ca.pem` and refuses to serve a file that contains a private key or more than one certificate.
 - **WebSocket `/api/v1/sync`:**
   - Keeps the connected clients (socket → device) and sends each one `{"seq": n}` after every newly accepted item, and once right after the client authenticates.
   - **Authentication:** the first message must be `{"token": "..."}` and must arrive within 5 seconds, otherwise the server closes the socket with code 1008. Sockets that have not authenticated yet count toward the client limit.
@@ -163,10 +164,11 @@ All of them read their settings from `client/config.py`, which loads `~/.config/
   - Pairing codes: 6 random digits, valid for 2 minutes, single use, only one outstanding at a time (creating a new code discards the old one). After 5 wrong guesses all outstanding codes are deleted, so a new one must be created on the laptop.
   - Tokens: 256 random bits, shown once. Only their SHA-256 hash is stored; verification hashes the presented token and looks the hash up.
   - `last_seen` is updated at most once a minute per device.
-- **`server/pair.py`:** run on the laptop to print a pairing code. Pairing can only be started by someone who can run commands as the laptop's user.
+- **`server/pair.py`:** run on the laptop to print a pairing code. Pairing can only be started by someone who can run commands as the laptop's user. Since 0.8.0 it also prints the SHA-256 fingerprint of the CA certificate, which the user compares with the one the Android app shows.
 - **`server/devices.py`:** `list` shows paired devices (times converted to the laptop's local time for display; they are stored in UTC); `remove <id-prefix>` deletes one.
+- **`server/cainfo.py` (0.8.0):** reads `ca.pem` (the CA's public certificate, copied by hand from `$(mkcert -CAROOT)/rootCA.pem` into the certs folder), checks that it holds no key, and computes the fingerprint (SHA-256 of the DER form, written `AB:CD:...`). The same format is used by `pair.py` and the app.
 - **`scripts/make-cert.sh`:** asks mkcert for a server certificate listing `localhost`, `127.0.0.1`, `::1`, the host name and the laptop's current global IPv4 addresses. Key and certificate are stored in `~/.config/clipbridge/certs/` (outside the repository, key mode `0600`).
-- **Certificate authority (mkcert):** created with `mkcert -install`. The CA's public certificate is installed on the tablet as a user CA certificate (and its SHA-256 fingerprint compared with the laptop's after transfer). The CA's **private key stays in mkcert's folder on the laptop and must never be copied or committed**: whoever holds it can create certificates that the laptop and tablet will trust for any site.
+- **Certificate authority (mkcert):** created with `mkcert -install`. The CA's public certificate is installed on the tablet as a user CA certificate (and its SHA-256 fingerprint compared with the laptop's after transfer). The Android app does not need this installation: it stores the CA itself (see 4.7). The CA's **private key stays in mkcert's folder on the laptop and must never be copied or committed**: whoever holds it can create certificates that the laptop and tablet will trust for any site.
 
 ### 4.6 Image handling (added in 0.7.0)
 The image logic is in `server/images.py` (limits, type and size checks, paths) and `server/main.py` (endpoints and database).
@@ -193,34 +195,56 @@ The image logic is in `server/images.py` (limits, type and size checks, paths) a
 
 **Serving (`GET /api/v1/history/{seq}/content`):** requires a token and answers only for image items. The response is sent with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` and `Cache-Control: private, no-store`, so a crafted file cannot be taken for a web page and private pictures are not cached.
 
-### 4.7 Android app (0.8.0, in progress)
-**Status:** the toolchain works and the clipboard experiments are done. The app itself (pairing, sync) is not built yet. The project lives in `android/` (Kotlin, Jetpack Compose, built with Android Studio). The package is still the template's `com.example.myapplication` and will be renamed before the real app. The current code is a throwaway prototype used only for the experiments below.
+### 4.7 Android app (added in 0.8.0)
+Kotlin with Jetpack Compose, in `android/`, package `io.github.kavindajayathilake.clipbridge`, minimum Android 13 (API 33). It uses only the platform HTTP classes and one library, OkHttp, for the WebSocket.
 
 **What Android allows (measured 10 Dec 2026 on a Samsung Galaxy Tab S9 FE, Android 16, One UI 8.5):**
 
 | Experiment | Result |
 |---|---|
 | Read the clipboard on a button tap while the app is open | Works. No "pasted from clipboard" popup was seen. |
-| Clipboard-change listener | Only the app that has input focus is notified. A copy made in another app, including in the other half of split-screen, does not reach the listener. A copy made inside the app does, but the callback arrives **twice** for one change (same time, same text). |
-| Write the clipboard 10 seconds after leaving the app | Works; the text could be pasted in another app. (Tested from the app's own process, not yet from a foreground service.) |
-| Transparent activity that reads the clipboard when it gets window focus | Works when launched from `adb` and from a Quick Settings tile. No visible flicker; the other app stayed on screen. It also works while the activity is not exported. |
-| Quick Settings tile | The service registers correctly, but One UI did not list it in the tile edit screen; it appeared after `adb shell cmd statusbar add-tile`. |
+| Clipboard-change listener | Only the app that has input focus is notified. A copy made in another app, including in the other half of split-screen, does not reach the listener. A copy made inside the app does, but the callback arrives **twice** for one change. |
+| Write the clipboard 10 seconds after leaving the app | Works; the text could be pasted in another app. |
+| Transparent activity that reads the clipboard when it gets window focus | Works when launched from `adb` and from a Quick Settings tile. No visible flicker. It also works while the activity is not exported. |
+| Quick Settings tile | One UI did not list the custom tile in its edit screen. It can be added with `adb shell cmd statusbar add-tile`, and, in the finished app, with the system's own "add tile" prompt. |
 
-**Planned design (to be built in later steps):**
-- **Laptop → tablet is automatic.** A foreground service (with its required notification) stays connected to the WebSocket and writes each new item to the tablet clipboard.
-- **Tablet → laptop is one tap.** A Quick Settings tile **Send clipboard** starts `QuickSendActivity`, a transparent activity. When it gets window focus it reads the clipboard, uploads the text (images later) and closes. The same action will also be available as a button inside the app.
-- **Repeated change events are ignored.** The app compares new content with the last item it sent or applied (by hash), which also prevents echo loops.
-- **`QuickSendActivity` is not exported**, so other apps cannot trigger a clipboard read.
-- **Adding the tile.** Because One UI may hide the tile in its edit screen, the app should offer to add it itself (Android 13 and newer have an API for this; to be tested).
-- **Pairing and trust.** A pairing screen (server address and 6-digit code) stores the token in app-private storage. How the app trusts the server (certificate pinning during pairing, or the installed CA) is still open (section 10).
+**Design that follows from this:**
+- **Laptop → tablet is automatic.** A foreground service writes each new item into the tablet clipboard.
+- **Tablet → laptop is one tap.** The tile **Send clipboard** starts a transparent activity that reads the clipboard while it has focus, uploads text or an image, and closes.
+- **Repeated change events and echoes are ignored** by comparing with the last item the app itself sent.
+
+**Files (all in the app package):**
+
+| File | Job |
+|---|---|
+| `MainActivity.kt`, `PairingScreen.kt` | The single screen. Not paired: server address, **Fetch CA certificate**, fingerprint comparison with **They match: trust**, pairing code, **Pair**. Paired: status line, last message, **Fetch latest from laptop**, **Add 'Send clipboard' tile**, **Forget this device**. |
+| `Trust.kt` | Parses the CA (it must be a CA certificate), computes its fingerprint, and builds a TLS context that trusts **only** that CA. A second context that trusts anything exists only for downloading the public CA certificate. |
+| `Store.kt` | Server address, token and CA certificate in the app's private storage. `allowBackup` is off so they are not copied to a cloud backup. |
+| `Api.kt` | HTTPS calls: pair, forget, latest, send text, send image, download image, fetch CA. All use the pinned CA, except the CA download. |
+| `SyncClient.kt` | WebSocket loop with the pinned CA: token as the first message, `{"seq": n}` notifications, reconnect with backoff (1 s up to 15 s). |
+| `SyncService.kt` | Foreground service (type `remoteMessaging`, with a notification that opens the app). Applies each new item: text with `setPrimaryClip`; an image is downloaded to `cache/clip/` and put on the clipboard as a `content://` address from a `FileProvider`. Only the newest image file is kept. |
+| `SendTileService.kt`, `QuickSendActivity.kt` | The tile and the transparent activity. The activity is not exported. For an image it copies the bytes (at most 10 MB) into `cache/upload/`, computes the SHA-256, closes, uploads, and deletes the temporary file. |
+| `ClipBridgeApp.kt` | Loads the stored CA when the process starts, so the tile and the service work without the screen. |
+
+**Pairing and trust:**
+1. The user enters the server address. The app downloads the CA's public certificate from `GET /api/v1/ca`. This is the only request made without verifying the server, and it carries no secret.
+2. The app shows the certificate's fingerprint. `server/pair.py` prints the same fingerprint on the laptop. Only if the user sees that they match does the user tap **They match: trust**.
+3. The app stores the CA and, from then on, trusts only it. **Pair** stays disabled until a CA is trusted. The pairing code and the token travel only over connections verified against that CA.
+4. **Forget this device** removes the device on the server and deletes the token and the CA from the app.
+
+**Syncing:**
+- The first `seq` after connecting only records the current item, so starting the app never overwrites what was just copied (as in `receive.py`).
+- Text is written to the clipboard unless it equals the text the tile just sent. An image is downloaded and written unless its SHA-256 equals the image the tile just sent.
+- Permissions: internet, foreground service (remote messaging), notifications. Cleartext traffic is off; the network configuration trusts system CAs only, and the pinned CA is applied in code.
 
 ---
 
-## 5. API (v0.7.0)
+## 5. API (v0.8.0)
 
 | Method | Path | Purpose | Auth | Response |
 |---|---|---|---|---|
 | POST | `/api/v1/devices/pair` | Exchange a pairing code for a device token. Body: `{"code": "123456", "device_name": "..."}` | pairing code | `{"device_id", "token"}`; `401` if the code is wrong or expired |
+| GET | `/api/v1/ca` | The CA's public certificate (added in 0.8.0) | none | PEM text (`application/x-pem-file`); `404` if `ca.pem` is missing or invalid |
 | DELETE | `/api/v1/devices/me` | Remove the calling device | token | `{"removed": true}` |
 | POST | `/api/v1/text` | Send new text. Body: `{"text": "..."}` | token | `{"seq": n, "text": "..."}` (413 if too large) |
 | POST | `/api/v1/image` | Send an image. Body: the raw image bytes | token | `{"seq", "kind": "image", "mime", "size"}`; `413` too large (bytes or pixels), `415` not a valid PNG, JPEG, WebP or GIF |
@@ -238,6 +262,7 @@ The image logic is in `server/images.py` (limits, type and size checks, paths) a
 - WebSocket messages never contain clipboard content, only the sequence number. Clients fetch content over HTTPS.
 - The server speaks only HTTPS / WSS. Plain HTTP was removed in 0.6.0.
 - The `/api/v1/` prefix is kept so the API can change later without breaking old clients.
+- `GET /api/v1/ca` serves public data only. A new device cannot yet verify the server when it calls it, so its answer is checked by comparing the fingerprint with the one `pair.py` prints.
 
 ---
 
@@ -305,6 +330,14 @@ The image logic is in `server/images.py` (limits, type and size checks, paths) a
 | Laptop → tablet automatically through a foreground service | Writing the clipboard from the background was allowed in the experiment. |
 | Ignore repeated change events with the same content | The tablet reported one clipboard change twice; comparing with the last item is simple and also stops echo loops. |
 | `QuickSendActivity` is not exported | Any app that could start it could make ClipBridge read the clipboard and send it. |
+| The Android app pins the CA, not the server certificate | The server certificate is re-issued at every start (new IP addresses), the CA stays the same. |
+| The CA's public certificate is served without a token | A new device has nothing to authenticate with yet. It is public data, and the user checks its fingerprint against the laptop (a second channel) before trusting it. |
+| The one unverified request (downloading the CA) carries no secrets | An attacker who intercepts it can only supply a certificate whose fingerprint will not match. |
+| The app refuses to pair until a CA is trusted | The pairing code and the token must never travel over an unverified connection. |
+| Token and CA stored in the app's private storage, backup off | Android isolates the app's files, and a cloud backup would copy the token elsewhere. (Not yet encrypted with the Android Keystore.) |
+| Foreground service type `remoteMessaging` | It describes passing messages between devices, and services of the usual `dataSync` type are time-limited on Android 15 and newer. |
+| Images reach the tablet clipboard as a `content://` address from a `FileProvider` limited to one cache folder, and only the newest file is kept | Android's clipboard carries addresses, not picture bytes; the provider exposes nothing else the app stores. |
+| The app adds its own tile through the system prompt | One UI did not list the custom tile in its edit screen. |
 
 ---
 
@@ -327,16 +360,19 @@ The image logic is in `server/images.py` (limits, type and size checks, paths) a
 - **PNG conversion (tested 23–26 Nov 2026):** a JPEG photo sent from the tablet could not be pasted on the laptop while it was offered as `image/jpeg` only; after conversion to PNG the clipboard offers `image/png` and the paste works; the history shows one entry (no duplicate PNG), and portrait photos keep their orientation.
 - **Image hardening (tested 26 Nov 2026):** a tiny PNG claiming 30,000 × 30,000 pixels is refused with `413`; a PNG with a broken header is refused with `415`; an upload cut off half-way leaves nothing in the temporary folder; uploading about 22 images of 9.5 MB keeps the stored total under 200 MB by dropping the oldest.
 - **Android clipboard behaviour (tested 10 Dec 2026, Galaxy Tab S9 FE, Android 16, One UI 8.5):** an open app reads the clipboard on a button tap; the change listener is not called for copies made in other apps (including split-screen) and is called twice for a copy made inside the app; a delayed write after leaving the app works; a transparent activity started from `adb` or a Quick Settings tile reads the clipboard; the custom tile did not show in One UI's edit screen but could be added with `adb shell cmd statusbar add-tile`. Details in 4.7.
+- **Android app (tested 10–12 Dec 2026, Galaxy Tab S9 FE, Android 16):** pairing with a code, and "Forget this device" removing the record on the server; a device removed on the laptop is sent back to the pairing screen; text from the laptop reaches the tablet clipboard instantly, also while the app is in the background and after a server stop and start (the app shows reconnecting and then catches up); starting the app does not overwrite the tablet clipboard; the tile sends text and images to the laptop, the tablet does not copy its own item back, and a non-text, non-image clipboard gives a clear message; an image copied on the laptop (PNG screenshot, JPEG photo) can be pasted into other tablet apps; the tile can be added from inside the app, and the notification opens the app.
+- **Certificate trust in the app (tested 12 Dec 2026):** the fingerprint shown by the app matches `pair.py` and `openssl`; pairing is blocked until a CA is trusted; after the mkcert CA was removed from the tablet's user certificates the app kept working and Android's "network may be monitored" notice disappeared.
+- **Testing pitfall found (11 Dec 2026):** Android Studio's device mirroring synchronises the clipboard to the laptop and made it look as if the tablet sent text without the tile. The server log showed every POST coming from `127.0.0.1` (the laptop watcher). Turn that setting off, or unplug the cable, when testing.
 
 ---
 
-## 8. Known limitations and risks (v0.7.0)
+## 8. Known limitations and risks (v0.8.0)
 
 - **Every paired device has full access.** It can read all 50 history items (text and images) and put content into the laptop clipboard. There are no per-device permissions.
 - **Tokens never expire or rotate.** A lost device must be removed by hand (`devices.py remove`).
 - **The certificate lists the IP addresses the laptop had when the server started.** If the laptop joins the hotspot after the server started, the tablet will refuse the certificate until `systemctl --user restart clipbridge-server` re-issues it.
 - **The tablet's pairing belongs to the address it was made at.** If the laptop's IP changes, the browser treats the new address as a new site and the tablet has to be paired again. The CA stays trusted.
-- **The certificate authority's private key is the most sensitive file in the project.** The tablet and the laptop trust anything it signs. It must stay on the laptop, must not be backed up to cloud storage and must not be committed. Android shows a standing "network may be monitored" notice for any user-installed CA.
+- **The certificate authority's private key is the most sensitive file in the project.** The tablet and the laptop trust anything it signs. It must stay on the laptop, must not be backed up to cloud storage and must not be committed. Android shows a standing "network may be monitored" notice for any user-installed CA; the Android app does not need the CA to be installed, so the notice is only relevant if the browser page is used too.
 - **The pairing endpoint is reachable by anyone who can reach the server.** It is protected by the code, the 2-minute lifetime and the 5-attempt limit. A hostile device can burn a code (5 wrong guesses wipe it), which only costs the user a new code.
 - **No `Host` check on the plain HTTP endpoints.** A DNS-rebinding page could load the (data-free) page or try pairing codes within the attempt limit, but cannot read data without a token.
 - **No rate limit on the data endpoints.** A paired device could flood the server (each text is limited to 100,000 characters, each image to 10 MB; the 200 MB image cap bounds the disk use).
@@ -354,7 +390,13 @@ The image logic is in `server/images.py` (limits, type and size checks, paths) a
 - **Sending from the tablet still needs a tap.** The user pastes into the box or chooses an image, then taps Send. Over HTTPS a "paste from clipboard" button is now technically possible but not built yet; the Android app (0.8.0) will make it one tap from any screen, but it cannot be fully automatic (see 4.7).
 - **Android only gives the clipboard to the app that has focus.** The app cannot notice a copy made in another app, so sending from the tablet stays a deliberate tap (the tile). Laptop → tablet is not affected.
 - **The Android results come from one device.** Other Android versions, phones and vendors may behave differently, and One UI's tile editor already differed from the documented behaviour.
-- **Not yet tested on Android:** a foreground service that keeps the WebSocket open for hours, and how battery optimisation affects it. The service also needs a visible notification.
+- **The foreground service was only tested for short periods.** How battery optimisation and Doze affect it over a full day is not known. The service also needs a visible notification.
+- **The Android app's pinning was not tested against a wrong certificate.** The positive cases are tested (it works with the right CA, and with the CA removed from the tablet), but connecting to a server with a certificate from a different CA has not been tried.
+- **The fingerprint comparison is manual.** If the user taps Trust without comparing, an attacker present at pairing time could supply their own CA.
+- **The app's token and CA are not encrypted** (private storage only, no Android Keystore yet). A rooted tablet could read them.
+- **`ca.pem` is copied into the certs folder by hand** (once, from `$(mkcert -CAROOT)/rootCA.pem`) and `make-cert.sh` does not do it yet. If the CA is ever recreated, copy it again and pair the apps again.
+- **The app remembers the address it paired with.** If the laptop's IP address changes, the app has to forget the device and pair again (the same limitation as the browser page).
+- **The app needs Android 13 or newer** and was tested on one device.
 
 ---
 
@@ -371,7 +413,7 @@ Each step ends with a working system, a new version number, and a new `CHANGELOG
 | 0.5.0 ✅ | WebSockets | Done: push notifications replace polling; reconnect with backoff; catch-up on connect. |
 | 0.6.0 ✅ | Basic security | Done: pairing code and per-device tokens, enforced authentication (HTTP and WebSocket), device removal, `Origin`/`Host` checks, TLS with a private CA. |
 | 0.7.0 ✅ | Images | Done: PNG, JPEG, WebP and GIF both ways; size, pixel and total limits; streaming upload; file cleanup; PNG conversion for the laptop clipboard; tablet shows, sends and copies images. |
-| 0.8.0 🚧 | Android app (Kotlin) | Replace (or complement) the browser page; certificate pinning received during pairing instead of installing a CA. Planned sub-steps: (1) toolchain and empty app ✅; (2) clipboard experiments ✅; (3) design in this document ✅; (4) pairing screen and token storage; (5) laptop → tablet text through a foreground service; (6) tablet → laptop text through the tile; (7) images in both directions; (8) certificate trust (pinning); (9) polish and release. |
+| 0.8.0 ✅ | Android app (Kotlin) | Done: pairing with fingerprint-confirmed CA trust, foreground service that receives text and images, tile that sends them, app adds its own tile, notification, `GET /api/v1/ca` on the server. |
 | 0.9.0 | Cross-platform | Windows clipboard adapter, mDNS discovery (also fixes the IP and certificate problem), workaround for hotspots that isolate devices. |
 | 1.0.0 | Public release | README, licence, install instructions. |
 
@@ -382,7 +424,7 @@ Each step ends with a working system, a new version number, and a new `CHANGELOG
 - Answered for the tablet (Android 16, One UI 8.5), see 4.7. Still open: the phone and other Android versions and vendors.
 - Should pairing also be possible with a QR code (a convenience on top of the 6-digit code)?
 - Should tokens expire or rotate, and should the server show a device list through the page?
-- How should the Android app trust the server: certificate pinning during pairing, the installed CA, or both?
+- ~~How should the Android app trust the server?~~ Answered in 0.8.0: it pins the CA received during pairing and confirmed by fingerprint (4.7).
 - How can the certificate stay valid when the laptop's IP changes without restarting the server (a hostname through mDNS, or reloading the certificate)?
 - Which licence for the public release?
 - How should the project handle hotspots that isolate clients (laptop as the hotspot, overlay network, relay)?
@@ -392,22 +434,23 @@ Each step ends with a working system, a new version number, and a new `CHANGELOG
 - Should the tablet page get a "Paste & send" button that reads the tablet clipboard (text or image) with one tap?
 - Could the laptop clipboard offer an image in several formats (PNG and the original) with a tool that can set more than one type?
 - How should the project be packaged so that friends on other systems can set up the server and the CA without manual steps?
-- Can the app add its own Quick Settings tile with a system prompt on this tablet, since One UI's edit screen did not list it?
-- Does a foreground service survive battery optimisation and Doze for a full day on the tablet?
-- Which final package name and minimum Android version for the app?
+- Does the foreground service survive battery optimisation and Doze for a full day on the tablet?
+- Should the app's token and CA be encrypted with the Android Keystore?
+- Should the pairing QR code carry the server address and the CA fingerprint, so nothing has to be typed or compared by eye?
+- Should the app show the history and have a Send button of its own (not only the tile)?
 
 ---
 
 ## 11. Change record
 
-### 0.8.0 (in progress) — 10 Dec 2026
-- **Decision changed:** how the tablet sends clipboard content once the Android app exists (was: the app sends automatically).
-- **Previous decision:** the Android app would watch the tablet clipboard and send changes automatically.
-- **New decision:** laptop → tablet stays automatic (a foreground service writes the clipboard), but tablet → laptop is one tap on a Quick Settings tile that opens a short transparent activity, reads the clipboard while it has focus and uploads it. Repeated change events are ignored; the activity is not exported.
-- **Reason:** experiments on the Galaxy Tab S9 FE (Android 16) showed that only the app with input focus can read the clipboard and that the change listener never reports copies made in other apps, while writing from the background and reading from a tile-launched activity both work.
-- **Impact:** new folder `android/` with a prototype app (not part of any release yet); no server or API changes so far.
-- **Compatibility:** none; the browser page keeps working next to the app.
-- **Status:** experiments finished and documented; the app is not implemented yet.
+### 0.8.0 — 12 Dec 2026
+- **Decision changed:** how the tablet connects and what it trusts (was: a browser page, with the CA installed on the tablet).
+- **Previous decision:** the tablet used the browser page; the CA was installed as a user certificate; the Android app was expected to send clipboard changes automatically.
+- **New decision:** a native Android app. It receives automatically through a foreground service and sends with a one-tap Quick Settings tile (text and images). It trusts only the CA it downloaded during pairing, after the user compared its fingerprint with the one printed on the laptop, and pairs only over connections verified against that CA.
+- **Reason:** experiments on the Galaxy Tab S9 FE (Android 16) showed that only the app with input focus can read the clipboard and that the change listener never reports copies made in other apps, while writing from the background and reading from a tile-launched activity work. Pinning the CA removes the need to install a CA on the tablet and stops the app from trusting every user-installed CA.
+- **Impact:** new folder `android/`; new `server/cainfo.py` and endpoint `GET /api/v1/ca`; `server/pair.py` prints the CA fingerprint; `ca.pem` copied into `~/.config/clipbridge/certs/`. No database or token changes.
+- **Compatibility:** additive. The browser page, the laptop clients and existing pairings keep working. The app needs Android 13 or newer, and the server needs the one-time `ca.pem` copy before the app can pair.
+- **Status:** implemented.
 
 ### 0.7.0 — 26 Nov 2026
 - **Decision changed:** the content types ClipBridge carries (was text only).

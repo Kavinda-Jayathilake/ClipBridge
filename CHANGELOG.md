@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.8.0] - 2026-12-12
+
+### Added
+- Android app (`android/`, Kotlin, Jetpack Compose, Android 13+):
+  - pairing with a 6-digit code;
+  - foreground service that receives text and images from the laptop in the background;
+  - Quick Settings tile "Send clipboard" that sends text and images to the laptop;
+  - the app can add its own tile; the notification opens the app.
+- Server: `GET /api/v1/ca` serves the CA's public certificate (no token needed).
+- `server/cainfo.py`; `server/pair.py` now prints the CA fingerprint.
+
+### Security
+- The app trusts only the CA it downloaded during pairing, after the user compares its
+  fingerprint with the one printed on the laptop. It refuses to pair before that.
+- No CA needs to be installed on the tablet for the app.
+- The app's data is excluded from backups.
+
+### Notes
+- One-time setup: copy `rootCA.pem` from `mkcert -CAROOT` to `~/.config/clipbridge/certs/ca.pem`.
+- Known limits are listed in DESIGN.md section 8 (for example: pinning not yet tested against a wrong CA).
+
 ## [Unreleased] - 0.8.0 in progress
 
 ### Added
