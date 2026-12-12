@@ -112,7 +112,7 @@ fun PairingScreen() {
                 sbm.requestAddTileService(
                     ComponentName(context, SendTileService::class.java),
                     "Send clipboard",
-                    Icon.createWithResource(context, R.drawable.ic_launcher_foreground),
+                    Icon.createWithResource(context, R.drawable.ic_tile),
                     context.mainExecutor
                 ) { result ->
                     status = when (result) {

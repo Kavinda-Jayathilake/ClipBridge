@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.core.content.FileProvider
 import java.io.File
+import android.app.PendingIntent
 
 /** What the service tells the screen. */
 object SyncState {
@@ -121,10 +122,14 @@ class SyncService : Service() {
         nm.createNotificationChannel(
             NotificationChannel("sync", "ClipBridge sync", NotificationManager.IMPORTANCE_LOW)
         )
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
         val n = Notification.Builder(this, "sync")
             .setContentTitle("ClipBridge")
             .setContentText("Receiving clipboard from your laptop")
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.drawable.ic_tile)
+            .setContentIntent(open)
             .setOngoing(true)
             .build()
         if (Build.VERSION.SDK_INT >= 34) {
