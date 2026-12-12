@@ -13,8 +13,9 @@ from urllib.parse import urlsplit
 
 from anyio import from_thread
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
+from cainfo import CAError, read_ca_pem
 
 from auth import (
     PairingError,
@@ -216,6 +217,18 @@ def pair_device(item: PairIn):
     except PairingError:
         raise HTTPException(status_code=401, detail="Invalid or expired pairing code")
 
+@app.get("/api/v1/ca")
+def ca_certificate():
+    """The CA's public certificate. Public data, so no token is needed."""
+    try:
+        pem = read_ca_pem()
+    except CAError:
+        raise HTTPException(status_code=404, detail="CA certificate not available")
+    return Response(
+        content=pem,
+        media_type="application/x-pem-file",
+        headers={"Cache-Control": "no-store"},
+    )
 
 @app.post("/api/v1/text", dependencies=[Depends(require_device)])
 def post_text(item: TextIn):
