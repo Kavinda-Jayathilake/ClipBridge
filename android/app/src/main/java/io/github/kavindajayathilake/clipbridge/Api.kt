@@ -4,16 +4,39 @@ import java.net.HttpURLConnection
 import java.net.URL
 import org.json.JSONObject
 import java.io.File
+import javax.net.ssl.HttpsURLConnection
 
 const val MAX_IMAGE_BYTES = 10L * 1024 * 1024
 
 object Api {
-    private fun open(url: String, method: String): HttpURLConnection {
+    private fun open(url: String, method: String, pinned: Boolean = true): HttpURLConnection {
         val c = URL(url).openConnection() as HttpURLConnection
+        if (pinned) {
+            val ctx = Trust.pinnedContext()
+                ?: throw Exception("No trusted CA yet: fetch and trust it first")
+            (c as? HttpsURLConnection)?.sslSocketFactory = ctx.socketFactory
+        }
         c.requestMethod = method
         c.connectTimeout = 5000
         c.readTimeout = 5000
         return c
+    }
+
+    /** Downloads the CA's public certificate WITHOUT verifying the server. */
+    fun fetchCa(server: String): String {
+        if (!server.trim().startsWith("https://")) throw Exception("The address must start with https://")
+        val c = open(server.trim().trimEnd('/') + "/api/v1/ca", "GET", pinned = false) as HttpsURLConnection
+        try {
+            c.sslSocketFactory = Trust.insecureContext().socketFactory
+            if (c.responseCode !in 200..299) throw Exception("Server answered HTTP ${c.responseCode}")
+            val bytes = c.inputStream.use { it.readNBytes(20001) }
+            if (bytes.size > 20000) throw Exception("Certificate is unexpectedly large")
+            val pem = String(bytes)
+            Trust.parseCa(pem) // throws if it is not a valid CA certificate
+            return pem
+        } finally {
+            c.disconnect()
+        }
     }
 
     fun downloadImage(server: String, token: String, seq: Long, dest: File) {

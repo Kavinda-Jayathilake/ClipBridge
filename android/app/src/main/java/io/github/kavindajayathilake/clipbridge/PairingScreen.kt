@@ -34,6 +34,7 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.layout.Row
 
 @Composable
 fun PairingScreen() {
@@ -49,6 +50,8 @@ fun PairingScreen() {
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
+    var trustedCa by remember { mutableStateOf(Store.ca(context)) }
+    var pendingCa by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(token) {
         val intent = Intent(context, SyncService::class.java)
@@ -65,7 +68,10 @@ fun PairingScreen() {
     }
 
     LaunchedEffect(syncStatus) {
-        if (syncStatus == "rejected") token = null
+        if (syncStatus == "rejected") {
+            token = null
+            trustedCa = Store.ca(context)
+        }
     }
 
     Column(Modifier.safeDrawingPadding().padding(24.dp)) {
@@ -121,6 +127,7 @@ fun PairingScreen() {
                             }
                         }
                         Store.clear(context)
+                        trustedCa = null
                         token = null
                     }
                 }
@@ -134,6 +141,42 @@ fun PairingScreen() {
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(12.dp))
+            val trusted = trustedCa
+            val pending = pendingCa
+            if (trusted != null) {
+                Text("Trusted CA fingerprint:")
+                Text(Trust.fingerprint(trusted))
+            } else if (pending != null) {
+                Text("CA fingerprint from the server:")
+                Text(Trust.fingerprint(pending))
+                Text("Compare it with the one printed by server/pair.py on the laptop.")
+                Row {
+                    Button(onClick = {
+                        Store.saveCa(context, pending)
+                        trustedCa = pending
+                        pendingCa = null
+                        status = "CA trusted."
+                    }) { Text("They match: trust") }
+                    Spacer(Modifier.padding(4.dp))
+                    Button(onClick = {
+                        pendingCa = null
+                        status = "Not trusted."
+                    }) { Text("Cancel") }
+                }
+            } else {
+                Button(onClick = {
+                    status = "Fetching..."
+                    scope.launch {
+                        try {
+                            pendingCa = withContext(Dispatchers.IO) { Api.fetchCa(address) }
+                            status = "Check the fingerprint, then trust it."
+                        } catch (e: Exception) {
+                            status = "Failed: ${e.message}"
+                        }
+                    }
+                }) { Text("Fetch CA certificate") }
+            }
+            Spacer(Modifier.height(12.dp))
             Text("Pairing code (run server/pair.py on the laptop)")
             OutlinedTextField(
                 value = code,
@@ -143,7 +186,9 @@ fun PairingScreen() {
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(12.dp))
-            Button(onClick = {
+            Button(
+                enabled = trustedCa != null,
+                onClick = {
                 status = "Pairing..."
                 scope.launch {
                     try {

@@ -23,7 +23,14 @@ suspend fun runSync(
     onStatus: (String) -> Unit,
     onSeq: suspend (Long) -> Unit
 ) {
+    val sslContext = Trust.pinnedContext()
+    val trustManager = Trust.pinnedTrustManager()
+    if (sslContext == null || trustManager == null) {
+        onStatus("no trusted CA (forget this device and pair again)")
+        return
+    }
     val client = OkHttpClient.Builder()
+        .sslSocketFactory(sslContext.socketFactory, trustManager)
         .pingInterval(30, TimeUnit.SECONDS)
         .build()
     val url = server.trim().trimEnd('/')

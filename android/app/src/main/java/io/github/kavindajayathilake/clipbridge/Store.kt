@@ -10,7 +10,17 @@ object Store {
         prefs(c).edit().putString("server", server).putString("token", token).apply()
     }
 
+    fun saveCa(c: Context, pem: String) {
+        prefs(c).edit().putString("ca", pem).apply()
+        Trust.setCa(pem)
+    }
+
+    fun clear(c: Context) {
+        prefs(c).edit().clear().apply()
+        Trust.setCa(null)
+    }
+
+    fun ca(c: Context): String? = prefs(c).getString("ca", null)
     fun server(c: Context): String? = prefs(c).getString("server", null)
     fun token(c: Context): String? = prefs(c).getString("token", null)
-    fun clear(c: Context) { prefs(c).edit().clear().apply() }
 }
