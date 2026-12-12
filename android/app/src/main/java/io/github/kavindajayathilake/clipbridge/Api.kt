@@ -60,6 +60,24 @@ object Api {
             c.disconnect()
         }
     }
+
+    fun sendText(server: String, token: String, text: String) {
+        val c = open(server.trimEnd('/') + "/api/v1/text", "POST")
+        try {
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            c.setRequestProperty("Authorization", "Bearer $token")
+            val body = JSONObject().put("text", text).toString()
+            c.outputStream.use { it.write(body.toByteArray()) }
+            when (c.responseCode) {
+                401 -> throw UnauthorizedException()
+                413 -> throw Exception("Text too long (limit is 100,000 characters)")
+                !in 200..299 -> throw Exception("Server answered HTTP ${c.responseCode}")
+            }
+        } finally {
+            c.disconnect()
+        }
+    }
 }
 
 data class Latest(val seq: Long, val kind: String, val text: String, val size: Long)

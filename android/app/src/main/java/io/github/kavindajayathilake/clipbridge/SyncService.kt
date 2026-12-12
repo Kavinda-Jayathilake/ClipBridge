@@ -24,6 +24,7 @@ import kotlinx.coroutines.withContext
 object SyncState {
     val status = MutableStateFlow("stopped")
     val message = MutableStateFlow("")
+    @Volatile var lastSent: String? = null
 }
 
 class SyncService : Service() {
@@ -55,9 +56,14 @@ class SyncService : Service() {
                     try {
                         val l = withContext(Dispatchers.IO) { Api.latest(server, token) }
                         if (l.kind == "text") {
-                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("ClipBridge", l.text))
-                            SyncState.message.value = "Copied text #${l.seq} from the laptop"
+                            if (l.text == SyncState.lastSent) {
+                                SyncState.message.value = "Sent #${l.seq} to the laptop"
+                            } else {
+                                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("ClipBridge", l.text))
+                                SyncState.message.value = "Copied text #${l.seq} from the laptop"
+                            }
+                            SyncState.lastSent = null
                         } else {
                             SyncState.message.value = "New image #${l.seq} (images come later)"
                         }
