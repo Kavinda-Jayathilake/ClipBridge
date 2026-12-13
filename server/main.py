@@ -10,6 +10,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
+import discovery
 
 from anyio import from_thread
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket
@@ -44,6 +45,16 @@ MAX_WS_CLIENTS = 20      # simultaneous WebSocket connections
 DB_PATH = Path(__file__).parent / "clipbridge.db"
 
 app = FastAPI(title="ClipBridge")
+
+@app.on_event("startup")
+async def announce():
+    app.state.zc = await discovery.start()
+
+
+@app.on_event("shutdown")
+async def unannounce():
+    await discovery.stop(app.state.zc)
+
 write_lock = threading.Lock()
 clients = {}             # connected WebSockets: socket -> device_id
 pending = 0              # WebSockets that connected but have not authenticated yet
