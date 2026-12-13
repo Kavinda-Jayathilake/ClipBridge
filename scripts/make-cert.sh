@@ -8,9 +8,14 @@ chmod 700 "$CERT_DIR"
 
 IPS=$(ip -4 -o addr show scope global | awk '{print $4}' | cut -d/ -f1)
 
-echo "Issuing certificate for: localhost 127.0.0.1 ::1 $(hostname) $IPS"
+echo "Issuing certificate for: localhost 127.0.0.1 ::1 $(hostname) $(hostname).local $IPS"
 mkcert -cert-file "$CERT_DIR/server.pem" -key-file "$CERT_DIR/server-key.pem" \
-    localhost 127.0.0.1 ::1 "$(hostname)" $IPS
+    localhost 127.0.0.1 ::1 "$(hostname)" "$(hostname).local" $IPS
 
 chmod 600 "$CERT_DIR/server-key.pem"
+
+# The CA's PUBLIC certificate, served at /api/v1/ca. Never copy rootCA-key.pem.
+cp "$(mkcert -CAROOT)/rootCA.pem" "$CERT_DIR/ca.pem"
+chmod 644 "$CERT_DIR/ca.pem"
+
 echo "Done. Files are in $CERT_DIR"
