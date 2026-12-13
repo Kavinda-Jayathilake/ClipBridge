@@ -6,7 +6,7 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Handler
 import android.os.Looper
 
-data class Laptop(val name: String, val host: String, val port: Int)
+data class Laptop(val name: String, val host: String, val port: Int, val hostName: String)
 
 /**
  * Searches the local network for ClipBridge servers. Calls onFound for each one.
@@ -28,7 +28,8 @@ fun findLaptops(
 
         override fun onServiceResolved(info: NsdServiceInfo) {
             val host = info.host?.hostAddress ?: return
-            main.post { onFound(Laptop(info.serviceName, host, info.port)) }
+            val hostName = info.attributes["host"]?.let { String(it) } ?: ""
+            main.post { onFound(Laptop(info.serviceName, host, info.port, hostName)) }
         }
     }
 

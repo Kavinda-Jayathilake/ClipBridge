@@ -10,5 +10,6 @@ class ClipBridgeApp : Application() {
         } catch (e: Exception) {
             Trust.setCa(null)
         }
+        Trust.expectedName = Store.serverName(this)
     }
 }

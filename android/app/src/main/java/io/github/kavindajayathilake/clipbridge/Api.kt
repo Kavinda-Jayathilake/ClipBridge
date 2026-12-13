@@ -14,7 +14,9 @@ object Api {
         if (pinned) {
             val ctx = Trust.pinnedContext()
                 ?: throw Exception("No trusted CA yet: fetch and trust it first")
-            (c as? HttpsURLConnection)?.sslSocketFactory = ctx.socketFactory
+            val https = c as? HttpsURLConnection
+            https?.sslSocketFactory = ctx.socketFactory
+            Trust.hostnameVerifier()?.let { https?.hostnameVerifier = it }
         }
         c.requestMethod = method
         c.connectTimeout = 5000

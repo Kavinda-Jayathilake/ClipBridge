@@ -10,6 +10,7 @@ import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 import java.security.KeyStore
 import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.HostnameVerifier
 
 object Trust {
     /** Parses a PEM certificate and checks that it is a CA certificate. */
@@ -22,6 +23,27 @@ object Trust {
 
     @Volatile private var pinnedContext: SSLContext? = null
     @Volatile private var pinnedManager: X509TrustManager? = null
+
+    /** Name the server certificate must list. If null, the URL's host is checked as usual. */
+    @Volatile var expectedName: String? = null
+
+    private fun certLists(cert: X509Certificate, name: String): Boolean {
+        val entries = cert.subjectAlternativeNames ?: return false
+        return entries.any { entry ->
+            val type = entry[0] as Int
+            val value = entry[1] as? String ?: return@any false
+            (type == 2 || type == 7) && value.equals(name, ignoreCase = true)
+        }
+    }
+
+    /** Checks the certificate for expectedName instead of the address connected to. */
+    fun hostnameVerifier(): HostnameVerifier? {
+        val name = expectedName ?: return null
+        return HostnameVerifier { _, session ->
+            val cert = session.peerCertificates.firstOrNull() as? X509Certificate
+            cert != null && certLists(cert, name)
+        }
+    }
 
     /** Trust exactly this CA (and nothing else), or forget it when pem is null. */
     fun setCa(pem: String?) {

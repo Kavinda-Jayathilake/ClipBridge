@@ -29,10 +29,11 @@ suspend fun runSync(
         onStatus("no trusted CA (forget this device and pair again)")
         return
     }
-    val client = OkHttpClient.Builder()
+    val builder = OkHttpClient.Builder()
         .sslSocketFactory(sslContext.socketFactory, trustManager)
         .pingInterval(30, TimeUnit.SECONDS)
-        .build()
+    Trust.hostnameVerifier()?.let { builder.hostnameVerifier(it) }
+    val client = builder.build()
     val url = server.trim().trimEnd('/')
         .replaceFirst("https://", "wss://") + "/api/v1/sync"
     var backoff = 1000L

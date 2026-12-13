@@ -57,6 +57,7 @@ fun PairingScreen() {
     var trustedCa by remember { mutableStateOf(Store.ca(context)) }
     var pendingCa by remember { mutableStateOf<String?>(null) }
     var laptops by remember { mutableStateOf(listOf<Laptop>()) }
+    var verifyName by remember { mutableStateOf("") }
 
     LaunchedEffect(token) {
         val intent = Intent(context, SyncService::class.java)
@@ -159,7 +160,7 @@ fun PairingScreen() {
             Text("Server address")
             OutlinedTextField(
                 value = address,
-                onValueChange = { address = it },
+                onValueChange = { address = it; verifyName = "" },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -227,7 +228,10 @@ fun PairingScreen() {
                 }
             }) { Text("Find laptops") }
             laptops.forEach { l ->
-                Button(onClick = { address = "https://${l.host}:${l.port}" }) {
+                Button(onClick = {
+                    address = "https://${l.host}:${l.port}"
+                    verifyName = l.hostName
+                }) {
                     Text("${l.name} (${l.host})")
                 }
             }
@@ -238,10 +242,12 @@ fun PairingScreen() {
                 status = "Pairing..."
                 scope.launch {
                     try {
+                        Trust.expectedName = verifyName.ifBlank { null }
                         val newToken = withContext(Dispatchers.IO) {
                             Api.pair(address.trim(), code.trim(), Build.MODEL)
                         }
                         Store.save(context, address.trim(), newToken)
+                        Store.saveName(context, verifyName)
                         token = newToken
                         code = ""
                         status = "Paired."

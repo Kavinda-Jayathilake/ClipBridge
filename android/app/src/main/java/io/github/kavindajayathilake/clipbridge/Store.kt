@@ -18,7 +18,18 @@ object Store {
     fun clear(c: Context) {
         prefs(c).edit().clear().apply()
         Trust.setCa(null)
+        Trust.expectedName = null
     }
+
+    fun saveName(c: Context, name: String?) {
+        val value = name?.takeIf { it.isNotBlank() }
+        prefs(c).edit().apply {
+            if (value == null) remove("name") else putString("name", value)
+        }.apply()
+        Trust.expectedName = value
+    }
+
+    fun serverName(c: Context): String? = prefs(c).getString("name", null)
 
     fun ca(c: Context): String? = prefs(c).getString("ca", null)
     fun server(c: Context): String? = prefs(c).getString("server", null)
