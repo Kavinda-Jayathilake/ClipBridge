@@ -3,6 +3,10 @@ package io.github.kavindajayathilake.clipbridge
 import android.content.Context
 
 object Store {
+
+    fun saveServer(c: Context, server: String) {
+        prefs(c).edit().putString("server", server).apply()
+    }
     private fun prefs(c: Context) =
         c.getSharedPreferences("clipbridge", Context.MODE_PRIVATE)
 

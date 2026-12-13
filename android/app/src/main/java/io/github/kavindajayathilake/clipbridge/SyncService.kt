@@ -46,15 +46,25 @@ class SyncService : Service() {
             return START_NOT_STICKY
         }
         if (job?.isActive != true) {
-            job = scope.launch { sync(server, token) }
+            job = scope.launch { sync(token) }
         }
         return START_STICKY
     }
 
-    private suspend fun sync(server: String, token: String) {
+    private suspend fun sync(token: String) {
         var lastSeq = -1L
         try {
-            runSync(server, token, onStatus = { SyncState.status.value = it }) { seq ->
+            runSync(
+                serverProvider = { Store.server(this) ?: "" },
+                token = token,
+                onStatus = { SyncState.status.value = it },
+                onUnreachable = {
+                    if (refreshAddress(applicationContext)) {
+                        SyncState.message.value = "Laptop address updated to ${Store.server(this)}"
+                    }
+                }
+            ) { seq ->
+                val server = Store.server(this) ?: return@runSync
                 if (lastSeq >= 0 && seq != lastSeq) {
                     try {
                         val l = withContext(Dispatchers.IO) { Api.latest(server, token) }

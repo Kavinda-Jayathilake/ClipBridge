@@ -15,12 +15,14 @@ import org.json.JSONObject
 /**
  * Keeps a WebSocket to the server open and calls onSeq for every
  * {"seq": n} notification. Reconnects with backoff (1 s up to 15 s).
- * Throws UnauthorizedException if the server rejects the token.
+ * After two failed attempts in a row it calls onUnreachable (the caller can
+ * look for a new address). Throws UnauthorizedException if the token is rejected.
  */
 suspend fun runSync(
-    server: String,
+    serverProvider: () -> String,
     token: String,
     onStatus: (String) -> Unit,
+    onUnreachable: suspend () -> Unit,
     onSeq: suspend (Long) -> Unit
 ) {
     val sslContext = Trust.pinnedContext()
@@ -34,14 +36,18 @@ suspend fun runSync(
         .pingInterval(30, TimeUnit.SECONDS)
     Trust.hostnameVerifier()?.let { builder.hostnameVerifier(it) }
     val client = builder.build()
-    val url = server.trim().trimEnd('/')
-        .replaceFirst("https://", "wss://") + "/api/v1/sync"
+
     var backoff = 1000L
+    var failures = 0
 
     while (currentCoroutineContext().isActive) {
+        // Read the address again every time: it may have been updated.
+        val url = serverProvider().trim().trimEnd('/')
+            .replaceFirst("https://", "wss://") + "/api/v1/sync"
         onStatus("connecting...")
         val events = Channel<Long>(Channel.UNLIMITED)
         var rejected = false
+        var gotEvent = false
 
         val ws = client.newWebSocket(
             Request.Builder().url(url).build(),
@@ -75,6 +81,8 @@ suspend fun runSync(
 
         try {
             for (seq in events) {
+                gotEvent = true
+                failures = 0
                 backoff = 1000L
                 onStatus("live")
                 onSeq(seq)
@@ -84,6 +92,13 @@ suspend fun runSync(
         }
 
         if (rejected) throw UnauthorizedException()
+        if (!gotEvent) {
+            failures++
+            if (failures >= 2) {
+                failures = 0
+                onUnreachable()
+            }
+        }
         onStatus("disconnected, retrying in ${backoff / 1000} s")
         delay(backoff)
         backoff = minOf(backoff * 2, 15000L)

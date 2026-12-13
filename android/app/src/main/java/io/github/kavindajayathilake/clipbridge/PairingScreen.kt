@@ -82,7 +82,7 @@ fun PairingScreen() {
 
     Column(Modifier.safeDrawingPadding().padding(24.dp)) {
         if (token != null) {
-            Text("Paired with $address")
+            Text("Paired with ${Store.server(context) ?: address}")
             Text("Background sync: $syncStatus")
             Text(syncMessage)
             Spacer(Modifier.height(12.dp))
