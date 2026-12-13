@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.Row
 import android.app.StatusBarManager
 import android.content.ComponentName
 import android.graphics.drawable.Icon
+import kotlinx.coroutines.delay
 
 @Composable
 fun PairingScreen() {
@@ -55,6 +56,7 @@ fun PairingScreen() {
     ) { }
     var trustedCa by remember { mutableStateOf(Store.ca(context)) }
     var pendingCa by remember { mutableStateOf<String?>(null) }
+    var laptops by remember { mutableStateOf(listOf<Laptop>()) }
 
     LaunchedEffect(token) {
         val intent = Intent(context, SyncService::class.java)
@@ -206,6 +208,29 @@ fun PairingScreen() {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth()
             )
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = {
+                laptops = emptyList()
+                status = "Searching..."
+                val stop = findLaptops(
+                    context,
+                    onFound = { l ->
+                        if (laptops.none { it.host == l.host }) laptops = laptops + l
+                        status = "Found ${l.name}"
+                    },
+                    onMessage = { m -> status = m }
+                )
+                scope.launch {
+                    delay(8000)
+                    stop()
+                    if (laptops.isEmpty()) status = "No laptop found"
+                }
+            }) { Text("Find laptops") }
+            laptops.forEach { l ->
+                Button(onClick = { address = "https://${l.host}:${l.port}" }) {
+                    Text("${l.name} (${l.host})")
+                }
+            }
             Spacer(Modifier.height(12.dp))
             Button(
                 enabled = trustedCa != null,
