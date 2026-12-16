@@ -1,9 +1,9 @@
 [Unit]
-Description=ClipBridge receiver (applies tablet text to the laptop clipboard)
+Description=ClipBridge receiver (applies items from other devices to the laptop clipboard)
 After=clipbridge-server.service
 
 [Service]
-ExecStart=%h/Documents/mygit/clipbridge/client/.venv/bin/python %h/Documents/mygit/clipbridge/client/receive.py
+ExecStart=@REPO@/client/.venv/bin/python @REPO@/client/receive.py
 Restart=always
 RestartSec=3
 

@@ -3,7 +3,7 @@ Description=ClipBridge clipboard watcher
 After=clipbridge-server.service
 
 [Service]
-ExecStart=/usr/bin/wl-paste --watch /usr/bin/python %h/Documents/mygit/clipbridge/client/post.py
+ExecStart=@WL_PASTE@ --watch @REPO@/client/.venv/bin/python @REPO@/client/post.py
 Restart=always
 RestartSec=3
 

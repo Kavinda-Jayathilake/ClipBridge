@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# ClipBridge control. Usage: clipbridge start | stop | restart | status | logs | pair | autostart on|off
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+UNITS=(clipbridge-server clipbridge-watcher clipbridge-receiver)
+
+usage() {
+    cat <<USAGE
+ClipBridge: share the clipboard between your devices.
+
+  clipbridge start          start the server, the clipboard watcher and the receiver
+  clipbridge stop           stop all three
+  clipbridge restart        stop and start again
+  clipbridge status         show what is running
+  clipbridge logs           follow the logs (Ctrl+C to stop)
+  clipbridge pair           print a pairing code and the CA fingerprint for a new device
+  clipbridge autostart on   start ClipBridge at every login
+  clipbridge autostart off  do not start it at login (the default)
+USAGE
+}
+
+die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
+
+installed() {
+    [[ -f "$HOME/.config/systemd/user/clipbridge-server.service" ]] \
+        || die "ClipBridge is not installed yet. Run $REPO/scripts/install.sh first."
+}
+
+# The services must find the Wayland session. Hand it over from this terminal.
+wayland_to_systemd() {
+    local vars=() v
+    for v in WAYLAND_DISPLAY XDG_RUNTIME_DIR XDG_CURRENT_DESKTOP; do
+        [[ -n "${!v:-}" ]] && vars+=("$v")
+    done
+    if (( ${#vars[@]} > 0 )); then
+        systemctl --user import-environment "${vars[@]}" || true
+    fi
+}
+
+show_status() {
+    local u state
+    for u in "${UNITS[@]}"; do
+        state="$(systemctl --user is-active "$u" 2>/dev/null || true)"
+        printf '  %-20s %s\n' "${u#clipbridge-}" "${state:-unknown}"
+    done
+}
+
+cmd="${1:-}"
+case "$cmd" in
+    start)
+        installed
+        wayland_to_systemd
+        systemctl --user start "${UNITS[@]}"
+        echo "ClipBridge started."
+        show_status
+        ;;
+    stop)
+        installed
+        systemctl --user stop "${UNITS[@]}"
+        echo "ClipBridge stopped."
+        ;;
+    restart)
+        installed
+        wayland_to_systemd
+        systemctl --user restart "${UNITS[@]}"
+        echo "ClipBridge restarted."
+        show_status
+        ;;
+    status)
+        installed
+        show_status
+        ;;
+    logs)
+        installed
+        exec journalctl --user -f -u clipbridge-server -u clipbridge-watcher -u clipbridge-receiver
+        ;;
+    pair)
+        installed
+        [[ -x "$REPO/server/.venv/bin/python" ]] || die "the server environment is missing. Run $REPO/scripts/install.sh."
+        if ! systemctl --user is-active --quiet clipbridge-server; then
+            echo "Note: ClipBridge is not running. Run 'clipbridge start' so the new device can connect."
+            echo
+        fi
+        cd "$REPO/server"
+        exec .venv/bin/python pair.py
+        ;;
+    autostart)
+        installed
+        case "${2:-}" in
+            on)
+                systemctl --user enable "${UNITS[@]}" >/dev/null 2>&1
+                echo "ClipBridge will start at every login."
+                echo "If the watcher keeps restarting after login, your compositor is not passing the"
+                echo "Wayland session to systemd. On Hyprland add to ~/.config/hypr/hyprland.conf:"
+                echo "  exec-once = dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP"
+                ;;
+            off)
+                systemctl --user disable "${UNITS[@]}" >/dev/null 2>&1
+                echo "ClipBridge will not start at login. Use 'clipbridge start' when you want it."
+                ;;
+            *) usage; exit 1 ;;
+        esac
+        ;;
+    ""|help|-h|--help)
+        usage
+        ;;
+    *)
+        usage
+        exit 1
+        ;;
+esac
