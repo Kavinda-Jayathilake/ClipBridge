@@ -1,7 +1,7 @@
 # ClipBridge — Design
 
-**Version:** 0.8.0 (same number as the software; see `CHANGELOG.md`)  
-**Date:** 12 December 2026  
+**Version:** 0.9.0 (same number as the software; see `CHANGELOG.md`)  
+**Date:** 16 December 2026  
 **Repository status:** private
 
 > Guiding rule: *first do it, then do it right, then make it better.*
@@ -19,7 +19,7 @@ The longer-term goal is to make it useful for anyone with the same problem: any 
 
 ---
 
-## 2. Current scope (v0.8.0)
+## 2. Current scope (v0.9.0)
 
 | Included | Not included yet |
 |---|---|
@@ -33,12 +33,15 @@ The longer-term goal is to make it useful for anyone with the same problem: any 
 | WebSocket `Origin` and `Host` checks | A `Host` check on the plain HTTP endpoints |
 | TLS (HTTPS / WSS) with a private local certificate authority; the Android app trusts only that CA, confirmed by comparing a fingerprint at pairing | Pinning to one server certificate (the app pins the CA instead) |
 | Image limits: type check on the real bytes, size, pixel count and total storage | Rate limits on uploads |
-| Hyprland / Wayland laptop | X11, Windows, macOS |
-| Manual server IP entry | Automatic discovery (mDNS) |
+| Hyprland / Wayland laptop (wlroots compositors with `wl-clipboard`) | GNOME (the default Fedora and Ubuntu session), X11, Windows, macOS |
+| The Android app finds the laptop by itself (mDNS) and finds it again when its address changes; manual address entry stays as a fallback | Discovery in the browser page and in the laptop clients; networks that filter multicast or isolate devices (section 8) |
 | systemd user services (start/stop/restart) | Settings file for the server (limits, port) |
 | Laptop client settings file (`client.json`) | |
+| Signed release APK for sideloading | A store listing; automatic updates |
 
 > **0.8.0:** the Android app (folder `android/`) is described in section 4.7. The server gained one public endpoint for the CA certificate (4.1, section 5); everything else on the server is unchanged.
+
+> **0.9.0:** the laptop announces itself on the local network and the Android app finds it by name (4.8). The certificate also lists the laptop's `.local` name, and the app checks that name, so a changed IP address no longer breaks trust or needs a new pairing. The app is now built as a signed release APK (4.9).
 
 ---
 
@@ -74,6 +77,8 @@ Pairing: on the laptop, `server/pair.py` prints a 6-digit code valid for 2 minut
 
 Trust: the laptop runs a private certificate authority (mkcert). The server's certificate is signed by it, and the CA's public certificate is installed on the tablet and the laptop, so both verify the server without warnings.
 
+Discovery (see 4.8): the server announces `_clipbridge._tcp` over mDNS with its host name. The Android app can list the laptops it hears, remembers the name of the one it paired with, and searches for that name again when its saved address stops working.
+
 Android app (see 4.7): a foreground service keeps a WebSocket open and writes each new item (text or image) into the tablet clipboard automatically. Sending from the tablet is one tap on a Quick Settings tile, because Android only lets the app that has input focus read the clipboard. The app trusts only the CA it received and the user confirmed during pairing.
 
 ---
@@ -92,6 +97,7 @@ Android app (see 4.7): a foreground service keeps a WebSocket open and writes ea
 - History and the latest item survive server restarts.
 - **Authentication (since 0.6.0):** a FastAPI dependency, `require_device`, checks the `Authorization: Bearer <token>` header on every data endpoint and answers `401` with `WWW-Authenticate: Bearer` otherwise. The page (`/`) and the pairing endpoint are open.
 - **CA endpoint (since 0.8.0):** `GET /api/v1/ca` returns the CA's public certificate as PEM text, without a token, so a new device can fetch it before it trusts anything. `server/cainfo.py` reads it from `~/.config/clipbridge/certs/ca.pem` and refuses to serve a file that contains a private key or more than one certificate.
+- **Discovery (since 0.9.0):** at startup the server announces itself over mDNS and withdraws the announcement when it stops (4.8). The HTTP API is unchanged.
 - **WebSocket `/api/v1/sync`:**
   - Keeps the connected clients (socket → device) and sends each one `{"seq": n}` after every newly accepted item, and once right after the client authenticates.
   - **Authentication:** the first message must be `{"token": "..."}` and must arrive within 5 seconds, otherwise the server closes the socket with code 1008. Sockets that have not authenticated yet count toward the client limit.
@@ -166,8 +172,8 @@ All of them read their settings from `client/config.py`, which loads `~/.config/
   - `last_seen` is updated at most once a minute per device.
 - **`server/pair.py`:** run on the laptop to print a pairing code. Pairing can only be started by someone who can run commands as the laptop's user. Since 0.8.0 it also prints the SHA-256 fingerprint of the CA certificate, which the user compares with the one the Android app shows.
 - **`server/devices.py`:** `list` shows paired devices (times converted to the laptop's local time for display; they are stored in UTC); `remove <id-prefix>` deletes one.
-- **`server/cainfo.py` (0.8.0):** reads `ca.pem` (the CA's public certificate, copied by hand from `$(mkcert -CAROOT)/rootCA.pem` into the certs folder), checks that it holds no key, and computes the fingerprint (SHA-256 of the DER form, written `AB:CD:...`). The same format is used by `pair.py` and the app.
-- **`scripts/make-cert.sh`:** asks mkcert for a server certificate listing `localhost`, `127.0.0.1`, `::1`, the host name and the laptop's current global IPv4 addresses. Key and certificate are stored in `~/.config/clipbridge/certs/` (outside the repository, key mode `0600`).
+- **`server/cainfo.py` (0.8.0):** reads `ca.pem` (the CA's public certificate; since 0.9.0 `scripts/make-cert.sh` copies it from `$(mkcert -CAROOT)/rootCA.pem` into the certs folder), checks that it holds no key, and computes the fingerprint (SHA-256 of the DER form, written `AB:CD:...`). The same format is used by `pair.py` and the app.
+- **`scripts/make-cert.sh`:** asks mkcert for a server certificate listing `localhost`, `127.0.0.1`, `::1`, the host name, the host name with `.local` (since 0.9.0) and the laptop's current global IPv4 addresses. Since 0.9.0 it also copies the CA's public certificate to `ca.pem` in the same folder. Key and certificate are stored in `~/.config/clipbridge/certs/` (outside the repository, key mode `0600`).
 - **Certificate authority (mkcert):** created with `mkcert -install`. The CA's public certificate is installed on the tablet as a user CA certificate (and its SHA-256 fingerprint compared with the laptop's after transfer). The Android app does not need this installation: it stores the CA itself (see 4.7). The CA's **private key stays in mkcert's folder on the laptop and must never be copied or committed**: whoever holds it can create certificates that the laptop and tablet will trust for any site.
 
 ### 4.6 Image handling (added in 0.7.0)
@@ -217,14 +223,15 @@ Kotlin with Jetpack Compose, in `android/`, package `io.github.kavindajayathilak
 
 | File | Job |
 |---|---|
-| `MainActivity.kt`, `PairingScreen.kt` | The single screen. Not paired: server address, **Fetch CA certificate**, fingerprint comparison with **They match: trust**, pairing code, **Pair**. Paired: status line, last message, **Fetch latest from laptop**, **Add 'Send clipboard' tile**, **Forget this device**. |
-| `Trust.kt` | Parses the CA (it must be a CA certificate), computes its fingerprint, and builds a TLS context that trusts **only** that CA. A second context that trusts anything exists only for downloading the public CA certificate. |
-| `Store.kt` | Server address, token and CA certificate in the app's private storage. `allowBackup` is off so they are not copied to a cloud backup. |
+| `MainActivity.kt`, `PairingScreen.kt` | The single screen. Not paired: server address, **Fetch CA certificate**, fingerprint comparison with **They match: trust**, pairing code, **Pair**. Paired: status line, last message, **Fetch latest from laptop**, **Add 'Send clipboard' tile**, **Forget this device**. Since 0.9.0 the unpaired screen also has **Find laptops**: tapping a laptop in the list fills in its address and remembers its name for the certificate check (4.8). |
+| `Trust.kt` | Parses the CA (it must be a CA certificate), computes its fingerprint, and builds a TLS context that trusts **only** that CA. A second context that trusts anything exists only for downloading the public CA certificate. Since 0.9.0 it also checks that the server certificate lists the laptop's name (for example `Arch.local`) when the laptop was chosen from the discovery list. |
+| `Store.kt` | Server address, token, CA certificate and (since 0.9.0) the laptop's name in the app's private storage. `allowBackup` is off so they are not copied to a cloud backup. |
 | `Api.kt` | HTTPS calls: pair, forget, latest, send text, send image, download image, fetch CA. All use the pinned CA, except the CA download. |
-| `SyncClient.kt` | WebSocket loop with the pinned CA: token as the first message, `{"seq": n}` notifications, reconnect with backoff (1 s up to 15 s). |
+| `SyncClient.kt` | WebSocket loop with the pinned CA: token as the first message, `{"seq": n}` notifications, reconnect with backoff (1 s up to 15 s). Since 0.9.0 it reads the address again on every attempt and, after two failed attempts in a row, asks the service to look for the laptop's new address (4.8). |
 | `SyncService.kt` | Foreground service (type `remoteMessaging`, with a notification that opens the app). Applies each new item: text with `setPrimaryClip`; an image is downloaded to `cache/clip/` and put on the clipboard as a `content://` address from a `FileProvider`. Only the newest image file is kept. |
 | `SendTileService.kt`, `QuickSendActivity.kt` | The tile and the transparent activity. The activity is not exported. For an image it copies the bytes (at most 10 MB) into `cache/upload/`, computes the SHA-256, closes, uploads, and deletes the temporary file. |
-| `ClipBridgeApp.kt` | Loads the stored CA when the process starts, so the tile and the service work without the screen. |
+| `ClipBridgeApp.kt` | Loads the stored CA (and the laptop's name) when the process starts, so the tile and the service work without the screen. |
+| `Discovery.kt` | (0.9.0) Browses `_clipbridge._tcp` with Android's `NsdManager`; finds a laptop by its name; saves a new address when the laptop moved. |
 
 **Pairing and trust:**
 1. The user enters the server address. The app downloads the CA's public certificate from `GET /api/v1/ca`. This is the only request made without verifying the server, and it carries no secret.
@@ -237,9 +244,29 @@ Kotlin with Jetpack Compose, in `android/`, package `io.github.kavindajayathilak
 - Text is written to the clipboard unless it equals the text the tile just sent. An image is downloaded and written unless its SHA-256 equals the image the tile just sent.
 - Permissions: internet, foreground service (remote messaging), notifications. Cleartext traffic is off; the network configuration trusts system CAs only, and the pinned CA is applied in code.
 
+### 4.8 Discovery (added in 0.9.0)
+The app used to remember the laptop's IP address, and that address changes with every network. The laptop now announces itself and the app looks for it.
+
+**Announcement (`server/discovery.py`):** uses the `zeroconf` package. Service type `_clipbridge._tcp.local.`, instance name `ClipBridge on <host>`, port 8000, and two text records: `v` (the software version) and `host` (`<host>.local`). The server announces when it starts and withdraws the announcement when it stops. Every 10 seconds it compares the laptop's non-loopback IPv4 addresses with the announced ones and announces again if they changed. IPv4 only. `scripts/browse.py` lists what is announced, for testing.
+
+**Finding (`Discovery.kt`):** **Find laptops** in the app lists the laptops heard during 8 seconds. Choosing one fills in its address and remembers the `host` record as the laptop's name. When the saved address stops working (two failed connection attempts in a row), the service searches for up to 6 seconds for an announcement with that name, saves the new address and reconnects, with no new pairing. A laptop paired by typing an address has no stored name and is not searched for.
+
+**Certificate and name check:** `make-cert.sh` adds `<host>.local` to the certificate. For a laptop chosen from the list, the app checks that this name is in the certificate (DNS names or IP addresses, ignoring case) instead of checking the address in the URL, which is an IP address that changes. The CA is still the root of trust: the certificate must also be signed by the pinned CA. A laptop paired by typing an address keeps the normal check against the address typed.
+
+**What mDNS does not give:** the announcement is not authenticated, and some networks filter multicast (section 8). The app never trusts an announcement for anything beyond "try this address"; the certificate and the pinned CA decide whether the connection is accepted.
+
+### 4.9 Release build (added in 0.9.0)
+- **Signing:** the release APK is signed with a key made with `keytool` (RSA 4096, valid 10,000 days). The key (`clipbridge-release.jks`) and a `keystore.properties` file with its passwords live in `~/.config/clipbridge-signing/`, outside the repository. `android/app/build.gradle.kts` reads that file from the home folder; if it is missing, the release build is unsigned instead of failing with a secret in the repository.
+- **The key is the app's identity.** Android installs an update only if it is signed with the same key as the installed app. If the key is lost, everybody has to uninstall and pair again; if it leaks, someone else can publish "updates" that Android accepts. It must never be committed or shared, and a backup is kept off the laptop.
+- **Fingerprint of the signing certificate (SHA-256):** `d3f58e4496abae0abd56a46bfe7e310c69a2b88883e50b6c4a5a59f07bea3fdc`. Anyone can compare it with the output of `apksigner verify --print-certs app-release.apk`.
+- **Version:** `versionName` equals the software version (0.9.0). `versionCode` goes up by one at every release (9 for 0.9.0), because Android refuses to install a lower number over a higher one.
+- **Shrinking is off.** The Android Studio template of this Gradle plugin version sets `optimization { enable = true }` for release builds, which turns on R8 (renaming and shrinking of `androidx`, `kotlin` and `kotlinx` classes). The first release APK crashed when the screen opened (`IllegalAccessError` on a Kotlin coroutines class that R8 had renamed), while the debug build worked. The setting is now `optimization { enable = false }`. The older `isMinifyEnabled` switch has no effect with this plugin.
+- **Build:** `./gradlew assembleRelease` in `android/` gives `app/build/outputs/apk/release/app-release.apk`; check it with `apksigner verify --print-certs`.
+- **Installing:** the APK is installed by sideloading (Android asks the user to allow installing from this source). The debug build used during development has a different key, so it must be uninstalled first (use **Forget this device** before that).
+
 ---
 
-## 5. API (v0.8.0)
+## 5. API (v0.9.0)
 
 | Method | Path | Purpose | Auth | Response |
 |---|---|---|---|---|
@@ -263,6 +290,7 @@ Kotlin with Jetpack Compose, in `android/`, package `io.github.kavindajayathilak
 - The server speaks only HTTPS / WSS. Plain HTTP was removed in 0.6.0.
 - The `/api/v1/` prefix is kept so the API can change later without breaking old clients.
 - `GET /api/v1/ca` serves public data only. A new device cannot yet verify the server when it calls it, so its answer is checked by comparing the fingerprint with the one `pair.py` prints.
+- Discovery is not part of the HTTP API: the server announces itself over mDNS (4.8).
 
 ---
 
@@ -338,6 +366,18 @@ Kotlin with Jetpack Compose, in `android/`, package `io.github.kavindajayathilak
 | Foreground service type `remoteMessaging` | It describes passing messages between devices, and services of the usual `dataSync` type are time-limited on Android 15 and newer. |
 | Images reach the tablet clipboard as a `content://` address from a `FileProvider` limited to one cache folder, and only the newest file is kept | Android's clipboard carries addresses, not picture bytes; the provider exposes nothing else the app stores. |
 | The app adds its own tile through the system prompt | One UI did not list the custom tile in its edit screen. |
+| Discovery with mDNS: `zeroconf` on the server, `NsdManager` in the app | The laptop's address changes with every network, and typing it is the main thing friends would trip over. mDNS is the standard way for a device to announce a name, needs no extra server, and worked over the phone hotspot in the test. Scanning a subnet for an open port would be slower and noisier. |
+| The server announces again when its addresses change | The laptop may join a network after the server started, and the announcement must show where it is now. |
+| The announcement carries the host name in a text record (`host`) | The app needs the laptop's name to find the same laptop again, not just any ClipBridge. |
+| The certificate also lists `<host>.local`, and the app verifies that name for a laptop chosen from the list | The URL holds an IP address that changes. A name is stable, so a new address needs no new pairing and no certificate reissue for the app. The CA pin stays the root of trust, and a certificate for another name is refused even if the CA signed it. |
+| Typed addresses keep the normal check on the URL's host | There is no name to compare with. |
+| `make-cert.sh` copies the CA's public certificate to `ca.pem` | Removes a manual step that friends would otherwise miss; it is public data, and `cainfo.py` still refuses a file with a private key. |
+| The app searches for the laptop only after two failed connection attempts | No constant scanning or battery use, and a short network glitch does not trigger a search. |
+| An announcement is only a hint ("try this address") | Anyone on the network can announce anything; the pinned CA and the name check decide what the app accepts. |
+| Networks that filter multicast or isolate devices are documented, not worked around in code (for now) | They cannot be tested at the moment (no campus access), and USB tethering and the phone hotspot already work. The options are listed in section 8 and section 10. |
+| Windows clipboard adapter postponed | There is no Windows machine to test on, and untested clipboard code is not worth shipping. |
+| The release signing key and its passwords live outside the repository | A key in Git cannot be taken back, and it decides who can publish updates. |
+| R8 shrinking and renaming stay off | The default setting crashed the release build at startup. The code is open source and holds no secrets, so renaming gains nothing, and the size difference does not matter for sideloading. It can be revisited with keep rules. |
 
 ---
 
@@ -362,16 +402,22 @@ Kotlin with Jetpack Compose, in `android/`, package `io.github.kavindajayathilak
 - **Android clipboard behaviour (tested 10 Dec 2026, Galaxy Tab S9 FE, Android 16, One UI 8.5):** an open app reads the clipboard on a button tap; the change listener is not called for copies made in other apps (including split-screen) and is called twice for a copy made inside the app; a delayed write after leaving the app works; a transparent activity started from `adb` or a Quick Settings tile reads the clipboard; the custom tile did not show in One UI's edit screen but could be added with `adb shell cmd statusbar add-tile`. Details in 4.7.
 - **Android app (tested 10–12 Dec 2026, Galaxy Tab S9 FE, Android 16):** pairing with a code, and "Forget this device" removing the record on the server; a device removed on the laptop is sent back to the pairing screen; text from the laptop reaches the tablet clipboard instantly, also while the app is in the background and after a server stop and start (the app shows reconnecting and then catches up); starting the app does not overwrite the tablet clipboard; the tile sends text and images to the laptop, the tablet does not copy its own item back, and a non-text, non-image clipboard gives a clear message; an image copied on the laptop (PNG screenshot, JPEG photo) can be pasted into other tablet apps; the tile can be added from inside the app, and the notification opens the app.
 - **Certificate trust in the app (tested 12 Dec 2026):** the fingerprint shown by the app matches `pair.py` and `openssl`; pairing is blocked until a CA is trusted; after the mkcert CA was removed from the tablet's user certificates the app kept working and Android's "network may be monitored" notice disappeared.
+- **Discovery (tested 12-13 Dec 2026, phone hotspot):** `scripts/browse.py` finds `ClipBridge on Arch` with the laptop's address and the records `v=0.9.0` and `host=Arch.local`, so multicast works on this hotspot. A simulated extra address (added to and removed from the loopback interface) appeared in and disappeared from the announcement. The certificate lists `localhost`, `Arch`, `Arch.local`, `127.0.0.1`, `::1` and the current address, and the CA fingerprint stays the same when it is reissued. **Find laptops** on the tablet lists the laptop, and pairing works.
+- **Name check (tested 13 Dec 2026):** pairing a laptop chosen from the list works. With a wrong `host` record in the announcement, pairing is refused with an error.
+- **Address refresh (tested 13 Dec 2026):** with the saved address changed by hand to a wrong one (on the debug build, through `adb`), the app failed to connect, found the laptop again by its name within about half a minute, saved the new address and reconnected; text and images then synced in both directions.
+- **USB tethering (tested 16 Dec 2026):** laptop and tablet work together when the tablet shares its connection over USB. After `adb kill-server` the tablet switched tethering off; turning it on again restored it.
+- **Signed release build (tested 16 Dec 2026):** `apksigner verify --print-certs` shows the signing certificate `CN=Kavi Jay`. The first release APK crashed at start because of R8 (4.9); after shrinking was switched off the release APK installs on the tablet, starts and works, and is now used day to day.
+- **Fedora (tested 14 Dec 2026):** on a Fedora machine running Hyprland, `wl-paste --watch echo changed` prints `changed` on each copy, so the current watcher can work on wlroots compositors there. GNOME was not tested (see section 8).
 - **Testing pitfall found (11 Dec 2026):** Android Studio's device mirroring synchronises the clipboard to the laptop and made it look as if the tablet sent text without the tile. The server log showed every POST coming from `127.0.0.1` (the laptop watcher). Turn that setting off, or unplug the cable, when testing.
 
 ---
 
-## 8. Known limitations and risks (v0.8.0)
+## 8. Known limitations and risks (v0.9.0)
 
 - **Every paired device has full access.** It can read all 50 history items (text and images) and put content into the laptop clipboard. There are no per-device permissions.
 - **Tokens never expire or rotate.** A lost device must be removed by hand (`devices.py remove`).
-- **The certificate lists the IP addresses the laptop had when the server started.** If the laptop joins the hotspot after the server started, the tablet will refuse the certificate until `systemctl --user restart clipbridge-server` re-issues it.
-- **The tablet's pairing belongs to the address it was made at.** If the laptop's IP changes, the browser treats the new address as a new site and the tablet has to be paired again. The CA stays trusted.
+- **The certificate lists the IP addresses the laptop had when the server started.** If the laptop joins a network after the server started, the browser page and an app paired by typing an address will refuse the certificate until `systemctl --user restart clipbridge-server` re-issues it. An app paired by choosing the laptop from the list checks the name `<host>.local` instead and is not affected.
+- **The browser page's pairing belongs to the address it was made at.** If the laptop's IP changes, the browser treats the new address as a new site and has to pair again. The Android app does not have this problem when the laptop was chosen from the list (4.8).
 - **The certificate authority's private key is the most sensitive file in the project.** The tablet and the laptop trust anything it signs. It must stay on the laptop, must not be backed up to cloud storage and must not be committed. Android shows a standing "network may be monitored" notice for any user-installed CA; the Android app does not need the CA to be installed, so the notice is only relevant if the browser page is used too.
 - **The pairing endpoint is reachable by anyone who can reach the server.** It is protected by the code, the 2-minute lifetime and the 5-attempt limit. A hostile device can burn a code (5 wrong guesses wipe it), which only costs the user a new code.
 - **No `Host` check on the plain HTTP endpoints.** A DNS-rebinding page could load the (data-free) page or try pairing codes within the attempt limit, but cannot read data without a token.
@@ -384,18 +430,23 @@ Kotlin with Jetpack Compose, in `android/`, package `io.github.kavindajayathilak
 - **Copy image on the tablet depends on the browser.** It needs HTTPS and a tap, and it may be refused; the page then asks the user to long-press the image. Pasting an image into the page works only where the keyboard passes the image on.
 - **Re-running `register.py` on the laptop** creates a new device record and leaves the old one; remove it with `devices.py`.
 - **The server listens on all network interfaces** and starts at every login. Only paired devices get data, but the pairing endpoint stays reachable.
-- **Hyprland / Wayland only** for the laptop client.
+- **The laptop client needs a Wayland compositor with the wlroots data-control protocol** (Hyprland, Sway and others) and `wl-clipboard`. The default Fedora and Ubuntu desktops use GNOME, which does not offer that protocol, so `wl-paste --watch` does not work there; an X11 adapter or a GNOME Shell extension would be needed. KDE depends on the version. There is no Windows or macOS client yet.
 - **If the laptop sleeps or the server stops, syncing pauses.** Clients reconnect automatically and pick up the latest item, but intermediate items are not replayed (they remain visible in the history list).
-- **Other hotspots may block device-to-device traffic.** The current phone does not.
+- **Networks that isolate devices or filter multicast are not supported yet.** Some campus and public Wi-Fi networks stop wireless devices from talking to each other (client isolation) or drop multicast, which also stops mDNS. This was researched but could not be tested on the campus network. Today's ways around it are the manual address (when only multicast is filtered), the phone hotspot, and USB tethering from the tablet (tested). Untested options: an overlay network such as Tailscale or ZeroTier (both devices connect outwards and relay if a direct path is blocked), or a relay of ClipBridge's own (a large design change: a server on the internet and end-to-end encryption). The app does not yet explain a failed connection in terms of isolation.
 - **Sending from the tablet still needs a tap.** The user pastes into the box or chooses an image, then taps Send. Over HTTPS a "paste from clipboard" button is now technically possible but not built yet; the Android app (0.8.0) will make it one tap from any screen, but it cannot be fully automatic (see 4.7).
 - **Android only gives the clipboard to the app that has focus.** The app cannot notice a copy made in another app, so sending from the tablet stays a deliberate tap (the tile). Laptop → tablet is not affected.
 - **The Android results come from one device.** Other Android versions, phones and vendors may behave differently, and One UI's tile editor already differed from the documented behaviour.
 - **The foreground service was only tested for short periods.** How battery optimisation and Doze affect it over a full day is not known. The service also needs a visible notification.
-- **The Android app's pinning was not tested against a wrong certificate.** The positive cases are tested (it works with the right CA, and with the CA removed from the tablet), but connecting to a server with a certificate from a different CA has not been tried.
+- **The Android app's pinning was not tested against a certificate from a different CA.** The positive cases are tested (it works with the right CA, and with the CA removed from the tablet), and the name check has a negative test (a wrong name is refused), but a server with a certificate from another CA has not been tried.
 - **The fingerprint comparison is manual.** If the user taps Trust without comparing, an attacker present at pairing time could supply their own CA.
 - **The app's token and CA are not encrypted** (private storage only, no Android Keystore yet). A rooted tablet could read them.
-- **`ca.pem` is copied into the certs folder by hand** (once, from `$(mkcert -CAROOT)/rootCA.pem`) and `make-cert.sh` does not do it yet. If the CA is ever recreated, copy it again and pair the apps again.
-- **The app remembers the address it paired with.** If the laptop's IP address changes, the app has to forget the device and pair again (the same limitation as the browser page).
+- **`ca.pem` is copied by `make-cert.sh` at every server start.** If the CA is ever recreated, restart the server and pair the apps again.
+- **Only laptops chosen from the list are found again.** An app paired by typing an address has no stored name, so if that address changes it has to pair again.
+- **The announcement is not authenticated.** Another device on the network can announce a laptop with the same name. The app would then try that address and fail the certificate check, so syncing stops (a denial of service), but the token and the clipboard are never sent to it, because the pinned CA and the name check decide.
+- **The laptop announces every non-loopback IPv4 address,** including those of virtual interfaces (containers, VPNs). The app may pick one it cannot reach.
+- **Discovery was tested on the tablet only.** On a phone that shares its connection as a hotspot, Android may not find the laptop (untested); the manual address then still works.
+- **The release APK is sideloaded.** Android shows an "unknown source" prompt, and there is no automatic update; a friend installs each new APK by hand. If the signing key is lost, nobody can update and everybody pairs again.
+- **R8 shrinking is off** (4.9), so the APK is larger than it could be.
 - **The app needs Android 13 or newer** and was tested on one device.
 
 ---
@@ -414,8 +465,10 @@ Each step ends with a working system, a new version number, and a new `CHANGELOG
 | 0.6.0 ✅ | Basic security | Done: pairing code and per-device tokens, enforced authentication (HTTP and WebSocket), device removal, `Origin`/`Host` checks, TLS with a private CA. |
 | 0.7.0 ✅ | Images | Done: PNG, JPEG, WebP and GIF both ways; size, pixel and total limits; streaming upload; file cleanup; PNG conversion for the laptop clipboard; tablet shows, sends and copies images. |
 | 0.8.0 ✅ | Android app (Kotlin) | Done: pairing with fingerprint-confirmed CA trust, foreground service that receives text and images, tile that sends them, app adds its own tile, notification, `GET /api/v1/ca` on the server. |
-| 0.9.0 | Cross-platform | Windows clipboard adapter, mDNS discovery (also fixes the IP and certificate problem), workaround for hotspots that isolate devices. |
-| 1.0.0 | Public release | README, licence, install instructions. |
+| 0.9.0 ✅ | Discovery and a signed APK | Done: mDNS announcement and "Find laptops", certificate with the `.local` name and the app's name check, automatic address refresh, `ca.pem` copied by `make-cert.sh`, signed release APK. Moved out: the Windows adapter (postponed) and the workaround for isolated networks (researched, see section 8). |
+| 0.10.0 | Other Linux desktops | Fedora and Ubuntu (GNOME): an X11 or other adapter next to `wlclip.py`; test on the phone. |
+| 1.0.0 | Public release | README, licence, install and APK instructions, check that no secrets are committed, then make the repository public. |
+| Later | Cross-platform and hard networks | Windows adapter; networks that isolate devices (overlay network or relay). |
 
 ---
 
@@ -425,9 +478,11 @@ Each step ends with a working system, a new version number, and a new `CHANGELOG
 - Should pairing also be possible with a QR code (a convenience on top of the 6-digit code)?
 - Should tokens expire or rotate, and should the server show a device list through the page?
 - ~~How should the Android app trust the server?~~ Answered in 0.8.0: it pins the CA received during pairing and confirmed by fingerprint (4.7).
-- How can the certificate stay valid when the laptop's IP changes without restarting the server (a hostname through mDNS, or reloading the certificate)?
+- ~~How can the certificate stay valid when the laptop's IP changes without restarting the server?~~ Answered in 0.9.0 for the app: the certificate lists `<host>.local` and the app checks that name (4.8). The browser page still depends on the IP list.
 - Which licence for the public release?
-- How should the project handle hotspots that isolate clients (laptop as the hotspot, overlay network, relay)?
+- How should the project handle networks that isolate clients or filter multicast (overlay network such as Tailscale, a relay, or only a clear error message)? It needs a test on the campus network first.
+- How can GNOME on Fedora and Ubuntu be supported (X11 adapter through `xclip`, a GNOME Shell extension, or something else), and what do friends actually run?
+- Should the server announce only the addresses of real network interfaces, not virtual ones?
 - Should users be able to exclude certain content or apps from syncing?
 - Should history be browsable from the laptop too, and should there be a way to delete items or clear history?
 - Should the plain HTTP endpoints also check the `Host` header, and should the data endpoints (especially image uploads) be rate-limited?
@@ -442,6 +497,16 @@ Each step ends with a working system, a new version number, and a new `CHANGELOG
 ---
 
 ## 11. Change record
+
+### 0.9.0 — 16 Dec 2026
+- **Decision changed:** how the app knows where the laptop is, and how it checks the laptop's certificate (was: the app remembers one IP address and checks the certificate against it).
+- **Previous decision:** the user typed the laptop's IP address; the app remembered it; the certificate listed the addresses the laptop had when the server started, so a new address meant a new pairing or a server restart; the CA's public certificate was copied into the certs folder by hand; the Android app was a debug build.
+- **New decision:** the laptop announces itself over mDNS (`_clipbridge._tcp`, with its host name). The app lists laptops, remembers the chosen laptop's name, checks that name in the certificate and searches for it again when its address stops working. The certificate also lists `<host>.local`. `make-cert.sh` copies the CA's public certificate. The app is built as a signed release APK with a key kept outside the repository, with R8 shrinking off.
+- **Reason:** the laptop's address changes with every network, and typing it, re-pairing and restarting the server would put off every friend who tries ClipBridge. The name stays the same. The release build is how friends get the app without Android Studio. R8 broke the first release build at startup.
+- **Impact:** new `server/discovery.py` (needs the `zeroconf` package in `server/.venv`) and `scripts/browse.py`; `server/main.py` starts and stops the announcement; `scripts/make-cert.sh` (adds `<host>.local`, copies `ca.pem`); in the app `Discovery.kt` (new), `Trust.kt`, `Store.kt`, `ClipBridgeApp.kt`, `SyncClient.kt`, `SyncService.kt` and `PairingScreen.kt` changed; `android/app/build.gradle.kts` (signing configuration read from the home folder, `versionCode` 9, `versionName` 0.9.0, `optimization { enable = false }`). No database, token or API changes.
+- **Compatibility:** additive. Existing pairings keep working. Only an app paired by choosing the laptop from the new list finds the laptop again by itself, so pair again that way. The release APK has a different key from the debug build: use **Forget this device**, uninstall the debug app, install the APK and pair again. The server needs `pip install zeroconf` in its venv and one restart.
+- **Not done (moved):** the Windows adapter (no machine to test on) and the workaround for networks that isolate devices (researched, untested, listed in section 8). The test on a phone is still open.
+- **Status:** implemented.
 
 ### 0.8.0 — 12 Dec 2026
 - **Decision changed:** how the tablet connects and what it trusts (was: a browser page, with the CA installed on the tablet).

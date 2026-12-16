@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.9.0] - 2026-12-16
+
+### Added
+- The laptop announces itself on the local network (mDNS, `_clipbridge._tcp`) and re-announces when its addresses change (`server/discovery.py`, `scripts/browse.py`).
+- Android app: "Find laptops" lists the laptops on the network; choosing one fills in its address and remembers its name.
+- Android app: when the saved address stops working, it searches for the laptop by name, saves the new address and reconnects by itself.
+- Signed release APK (`versionName` 0.9.0, `versionCode` 9), with the key and its passwords kept outside the repository.
+
+### Changed
+- The server certificate also lists `<host>.local`, and `scripts/make-cert.sh` copies the CA's public certificate to `ca.pem` on every start (it used to be copied by hand).
+- For a laptop chosen from the list, the app checks the laptop's name in the certificate instead of the IP address in the URL. The pinned CA is still the root of trust.
+- R8 shrinking is off in the release build (`optimization { enable = false }`), because the default setting crashed the app at startup.
+
+### Security
+- A wrong name in the announcement is refused at pairing. An announcement is only a hint; the certificate and the pinned CA decide.
+
+### Not done
+- Windows adapter (no machine to test on).
+- Workaround for networks that isolate devices (researched, not tested; see DESIGN.md section 8).
+
 ## [0.8.0] - 2026-12-12
 
 ### Added
