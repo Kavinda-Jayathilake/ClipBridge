@@ -1,105 +1,135 @@
 #!/usr/bin/env bash
-# ClipBridge uninstaller: undoes scripts/install.sh.
-#
-# Always removed (after one confirmation): the three systemd user services, the
-# 'clipbridge' command and the two Python environments.
-# Asked separately, default No: settings and certificates, history and paired
-# devices, and the mkcert certificate authority.
-# Never removed: system packages and this folder.
+# ClipBridge uninstaller: a few simple questions, and nothing is removed unless you answer y.
+# Pressing Enter means "no".
 #
 # Run it as your normal user:   scripts/uninstall.sh
-set -euo pipefail
+set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UNIT_DIR="$HOME/.config/systemd/user"
-UNITS=(clipbridge-server clipbridge-watcher clipbridge-receiver)
+CONF_DIR="$HOME/.config/clipbridge"
 LINK="$HOME/.local/bin/clipbridge"
+UNITS=(clipbridge-server clipbridge-watcher clipbridge-receiver)
 
-say() { printf '\n==> %s\n' "$*"; }
-die() { printf '\nError: %s\n' "$*" >&2; exit 1; }
 ask() {
-    local answer=""
-    read -r -p "$1 [y/N] " answer || true
+    local answer
+    read -r -p "$1 [y/N] " answer || return 1
     [[ "$answer" =~ ^[Yy]$ ]]
 }
 
-[[ $EUID -ne 0 ]] || die "run this as your normal user, not as root."
-[[ -f "$REPO/server/main.py" && -f "$REPO/client/post.py" ]] \
-    || die "cannot find the ClipBridge files next to this script (looked in $REPO)."
+# Remove paths. Prints a message only when something goes wrong; returns the result.
+remove() {
+    rm -rf -- "$@"
+}
 
-echo "This stops ClipBridge and removes its services, the 'clipbridge' command"
-echo "and the Python environments in $REPO."
-ask "Uninstall ClipBridge?" || die "stopped. Nothing was changed."
+result() {   # $1 = exit code of the removal(s)
+    if [[ "$1" -eq 0 ]]; then
+        echo "Done."
+    else
+        echo "Something could not be removed (see the message above)."
+    fi
+}
 
-# ---------------------------------------------------------------- services
-say "Services"
-if command -v systemctl >/dev/null 2>&1; then
-    for unit in "${UNITS[@]}"; do
-        systemctl --user disable --now "$unit" >/dev/null 2>&1 || true
+stop_clipbridge() {
+    systemctl --user stop "${UNITS[@]}" >/dev/null 2>&1
+}
+
+[[ $EUID -ne 0 ]] || { echo "Error: run this as your normal user, not as root." >&2; exit 1; }
+[[ -f "$REPO/server/main.py" && -d "$REPO/client" ]] \
+    || { echo "Error: cannot find the ClipBridge files next to this script." >&2; exit 1; }
+
+echo "This removes ClipBridge from this laptop. You will be asked four simple questions."
+echo "Press Enter to answer No: nothing is removed unless you type y."
+
+# ---------------------------------------------------------------- 1. the program parts
+echo
+echo "1) ClipBridge's program parts"
+echo "   This stops ClipBridge and removes its background services, the 'clipbridge'"
+echo "   command and the files the installer set up. The installer can add them again."
+if ask "   Remove them?"; then
+    rc=0
+    stop_clipbridge
+    systemctl --user disable "${UNITS[@]}" >/dev/null 2>&1
+    files=()
+    for u in "${UNITS[@]}"; do files+=("$UNIT_DIR/$u.service"); done
+    remove "${files[@]}" || rc=1
+    systemctl --user daemon-reload >/dev/null 2>&1
+    # Only remove the command if it belongs to this ClipBridge folder.
+    if [[ -L "$LINK" && "$(readlink -f "$LINK")" == "$(readlink -f "$REPO/scripts/clipbridge")" ]]; then
+        remove "$LINK" || rc=1
+    fi
+    for d in "$REPO/server/.venv" "$REPO/client/.venv"; do
+        [[ -d "$d" ]] && { remove "$d" || rc=1; }
     done
-fi
-for unit in "${UNITS[@]}"; do
-    rm -f "$UNIT_DIR/$unit.service"
-done
-if command -v systemctl >/dev/null 2>&1; then
-    systemctl --user daemon-reload || true
-    systemctl --user reset-failed "${UNITS[@]}" >/dev/null 2>&1 || true
-fi
-echo "Services removed."
-
-# ---------------------------------------------------------------- command and environments
-say "Command and Python environments"
-# Only remove the link if it points into this copy of ClipBridge.
-if [[ -L "$LINK" && "$(readlink "$LINK")" == "$REPO/scripts/clipbridge" ]]; then
-    rm -f "$LINK"
-    echo "Removed $LINK"
-fi
-rm -rf "$REPO/server/.venv" "$REPO/client/.venv"
-find "$REPO/server" "$REPO/client" -name __pycache__ -type d -prune -exec rm -rf {} +
-rm -rf "$HOME/.cache/clipbridge"
-echo "Removed the Python environments and caches."
-
-# ---------------------------------------------------------------- personal data
-say "Your data"
-if ask "Delete the clipboard history, stored images and paired devices?"; then
-    rm -f "$REPO/server/clipbridge.db" "$REPO/server/clipbridge.db-journal"
-    rm -rf "$REPO/server/data"
-    echo "Deleted."
+    result "$rc"
 else
-    echo "Kept in $REPO/server"
-fi
-if ask "Delete the settings and server certificates (~/.config/clipbridge)?"; then
-    rm -rf "$HOME/.config/clipbridge"
-    echo "Deleted."
-else
-    echo "Kept in $HOME/.config/clipbridge"
+    echo "   Kept."
 fi
 
-# ---------------------------------------------------------------- certificate authority
-say "Certificate authority"
-if command -v mkcert >/dev/null 2>&1; then
-    echo "The mkcert CA may also be used by other projects on this laptop."
-    if ask "Remove it from this laptop's trust stores (mkcert -uninstall)?"; then
-        caroot="$(mkcert -CAROOT)"
-        if mkcert -uninstall; then
-            echo "The CA is no longer trusted."
-            echo "Its files, including the private key, are still in $caroot"
-            if ask "Delete them too? Certificates made with this CA cannot be renewed"; then
-                rm -f "$caroot/rootCA.pem" "$caroot/rootCA-key.pem"
-                echo "Deleted."
+# ---------------------------------------------------------------- 2. what was copied
+echo
+echo "2) Everything you copied through ClipBridge"
+echo "   This is the clipboard history (up to 50 items, text and pictures, which may include"
+echo "   passwords) and the list of paired phones and tablets. They would have to be paired again."
+data=()
+for f in "$REPO"/server/clipbridge.db "$REPO"/server/clipbridge.db-*; do [[ -e "$f" ]] && data+=("$f"); done
+[[ -d "$REPO/server/data" ]] && data+=("$REPO/server/data")
+if (( ${#data[@]} == 0 )); then
+    echo "   There is nothing to delete."
+elif ask "   Delete it?"; then
+    stop_clipbridge   # the database must not be in use
+    remove "${data[@]}"; result $?
+else
+    echo "   Kept."
+fi
+
+# ---------------------------------------------------------------- 3. this laptop's login and certificate
+echo
+echo "3) This laptop's saved login and certificate files"
+echo "   These are made again when ClipBridge is installed."
+if [[ ! -e "$CONF_DIR/client.json" && ! -d "$CONF_DIR/certs" ]]; then
+    echo "   There is nothing to remove."
+elif ask "   Remove them?"; then
+    stop_clipbridge
+    rc=0
+    remove "$CONF_DIR/client.json" "$CONF_DIR/certs" || rc=1
+    rmdir "$CONF_DIR" 2>/dev/null
+    result "$rc"
+else
+    echo "   Kept."
+fi
+
+# ---------------------------------------------------------------- 4. the security key
+echo
+echo "4) The security key ClipBridge created (made with a tool called mkcert)"
+if ! command -v mkcert >/dev/null 2>&1; then
+    echo "   mkcert is not installed, so there is nothing to remove."
+else
+    CAROOT="$(mkcert -CAROOT 2>/dev/null)"
+    if [[ ! -f "$CAROOT/rootCA.pem" ]]; then
+        echo "   There is nothing to remove."
+    else
+        echo "   Your phones and tablets use it to trust this laptop."
+        echo "   Answer No if you also use mkcert for other projects: they would lose it too."
+        if ask "   Remove it?"; then
+            echo
+            echo "   This permanently deletes the key. Every phone or tablet paired with this laptop"
+            echo "   will stop working until it is paired again."
+            if ask "   Are you sure?"; then
+                echo "   (Your password may be asked, to stop this laptop trusting the key.)"
+                mkcert -uninstall
+                remove "$CAROOT"; result $?
+            else
+                echo "   Kept."
             fi
         else
-            echo "mkcert -uninstall failed; the CA was left in place."
+            echo "   Kept."
         fi
-    else
-        echo "Kept."
     fi
-else
-    echo "mkcert is not installed; nothing to do."
 fi
 
-say "Done"
-echo "System packages (wl-clipboard, mkcert, nss, python) were left installed."
-echo "On the tablet or phone, uninstall the app (and remove the CA certificate"
-echo "if you installed it by hand for the browser page)."
-echo "The folder $REPO was not deleted."
+echo
+echo "Finished."
+echo "Not removed: programs installed with your package manager (such as wl-clipboard"
+echo "and mkcert), and the folder $REPO."
+echo "On a phone or tablet: open the ClipBridge app, tap 'Forget this device', then uninstall the app."
