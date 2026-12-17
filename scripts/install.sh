@@ -6,8 +6,7 @@
 # Step 2: create the private certificate authority (CA) and the server certificate.
 # Step 3: install the systemd user services (not enabled at login) and the
 #         'clipbridge' command (start, stop, status, pair, ...).
-# Step 4: pair this laptop's own client with its server (no code to type).
-# Remove it all again with scripts/uninstall.sh.
+# Step 4: pair this laptop's own client (no code to type).
 #
 # It changes nothing outside this folder and ~/.config/clipbridge except the
 # packages and the CA trust you approve.
@@ -177,7 +176,8 @@ systemctl --user restart clipbridge-server
 systemctl --user try-restart clipbridge-watcher clipbridge-receiver || true
 
 echo "Waiting for the server (it checks that this laptop trusts the ClipBridge CA)..."
-URL="${CLIPBRIDGE_URL:-https://localhost:8000}/api/v1/ca"
+BASE="${CLIPBRIDGE_URL:-https://localhost:8000}"
+URL="$BASE/api/v1/ca"
 ok=""
 for _ in $(seq 1 20); do
     if "$REPO/client/.venv/bin/python" -c \
@@ -194,7 +194,25 @@ If the log looks fine, this laptop may not trust the CA: run 'mkcert -install' a
 fi
 echo "The server is running and this laptop trusts its certificate."
 
-# ---------------------------------------------------------------- 6. the 'clipbridge' command
+# ---------------------------------------------------------------- 6. pair this laptop's own client
+say "Pairing this laptop"
+already="$("$REPO/client/.venv/bin/python" -c \
+    "import sys; sys.path.insert(0, sys.argv[1]); from config import load_config; print('yes' if load_config().get('token') else 'no')" \
+    "$REPO/client" 2>/dev/null || echo no)"
+if [[ "$already" == "yes" ]]; then
+    echo "This laptop's client is already paired (token in ~/.config/clipbridge/client.json)."
+else
+    echo "Creating a one-time pairing code and registering this laptop's own client..."
+    code="$(cd "$REPO/server" && .venv/bin/python -c \
+        "from auth import init_auth_tables, create_pairing_code; init_auth_tables(); print(create_pairing_code())")" \
+        || die "could not create a pairing code."
+    # The code goes through a pipe, not onto a command line.
+    if ! printf '%s\n' "$code" | "$REPO/client/.venv/bin/python" "$REPO/client/register.py" "$BASE"; then
+        die "pairing this laptop failed (see above). Try later:  clipbridge pair   then   $REPO/client/.venv/bin/python $REPO/client/register.py"
+    fi
+fi
+
+# ---------------------------------------------------------------- 7. the 'clipbridge' command
 say "The clipbridge command"
 [[ -x "$REPO/scripts/clipbridge" ]] || chmod +x "$REPO/scripts/clipbridge"
 mkdir -p "$HOME/.local/bin"
@@ -205,19 +223,17 @@ case ":$PATH:" in
     *) echo "Note: $HOME/.local/bin is not in your PATH. Add it, or run $REPO/scripts/clipbridge directly." ;;
 esac
 
-# ---------------------------------------------------------------- 7. pair this laptop
-say "Pairing this laptop's client"
-"$REPO/client/.venv/bin/python" "$REPO/client/autopair.py" \
-    || die "could not pair this laptop's client (see above). Run this script again."
-
 # Leave the server as it was: if it was not running before, stop it again.
 if [[ -z "$server_was_running" ]]; then
     systemctl --user stop clipbridge-server
 fi
 
-say "ClipBridge is installed"
-echo "This laptop's client is paired. Pair the tablet or phone with:  clipbridge pair"
+say "Installation is done"
+echo "Packages, Python environments, certificates, services, this laptop's pairing and the 'clipbridge' command are ready."
 if [[ -z "$server_was_running" ]]; then
     echo "ClipBridge is installed but not running, and it will not start at login."
 fi
 echo "Start it with:  clipbridge start     Stop it with:  clipbridge stop"
+echo
+echo "To add a phone or tablet: install the ClipBridge app, run  clipbridge start  and then  clipbridge pair."
+echo "The app shows a fingerprint; compare it with the one clipbridge pair prints before you tap Trust."
