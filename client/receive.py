@@ -6,7 +6,7 @@ import urllib.request
 
 from websockets.sync.client import connect
 
-import wlclip
+import clip
 from config import load_config
 
 
@@ -30,20 +30,20 @@ def handle(state, cfg):
 
     if item["kind"] == "text":
         text = item.get("text", "")
-        if text and text != wlclip.read_text():
-            wlclip.write_text(text)
+        if text and text != clip.read_text():
+            clip.write_text(text)
     elif item["kind"] == "image":
-        current = wlclip.pick_image_type(wlclip.list_types())
+        current = clip.pick_image_type(clip.list_types())
         if current:
-            existing = wlclip.read_image(current)
+            existing = clip.read_image(current)
             if existing and hashlib.sha256(existing).hexdigest() == item.get("sha256"):
                 return                      # the clipboard already holds this image
         data = api_get(cfg, f"/api/v1/history/{item['seq']}/content",
-                       wlclip.MAX_IMAGE_BYTES + 1)
-        if len(data) <= wlclip.MAX_IMAGE_BYTES:
-            mime, data = wlclip.to_png(item["mime"], data)   # many apps only paste PNG
-            wlclip.remember_applied(data)   # before writing: the watcher fires immediately
-            wlclip.write_image(mime, data)
+                       clip.MAX_IMAGE_BYTES + 1)
+        if len(data) <= clip.MAX_IMAGE_BYTES:
+            mime, data = clip.to_png(item["mime"], data)   # many apps only paste PNG
+            clip.remember_applied(data)   # before writing: the watcher fires immediately
+            clip.write_image(mime, data)
 
 
 def main():

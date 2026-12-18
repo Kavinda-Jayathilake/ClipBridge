@@ -2,7 +2,7 @@ import json
 import sys
 import urllib.request
 
-import wlclip
+import clip
 from config import load_config
 
 
@@ -23,29 +23,34 @@ def send(cfg, path, body, content_type, timeout):
     urllib.request.urlopen(req, timeout=timeout).close()
 
 
-def main():
-    drain_stdin()
-    cfg = load_config()
-    types = wlclip.list_types()
-    if wlclip.has_text(types):
-        text = wlclip.read_text()
+def send_current(cfg):
+    """Send what the clipboard holds now: text if there is any, otherwise an image."""
+    types = clip.list_types()
+    if clip.has_text(types):
+        text = clip.read_text()
         if text.strip():
             send(cfg, "/api/v1/text", json.dumps({"text": text}).encode(),
                  "application/json", 5)
     else:
-        mime = wlclip.pick_image_type(types)
+        mime = clip.pick_image_type(types)
         if mime:
-            data = wlclip.read_image(mime)
+            data = clip.read_image(mime)
             if data is None:
                 print("ClipBridge: image missing or larger than 10 MB, not sent",
                       file=sys.stderr)
-            elif wlclip.just_applied(data):          # NEW: do not echo what the receiver just wrote
+            elif clip.just_applied(data):            # do not echo what the receiver just wrote
                 return
             else:
                 send(cfg, "/api/v1/image", data, mime, 30)
 
 
-try:
-    main()
-except Exception as e:
-    print("ClipBridge:", e, file=sys.stderr)
+def main():
+    drain_stdin()
+    send_current(load_config())
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        print("ClipBridge:", e, file=sys.stderr)
