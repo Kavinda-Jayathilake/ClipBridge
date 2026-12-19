@@ -1,14 +1,11 @@
 package io.github.kavindajayathilake.clipbridge
 
 import android.Manifest
-import android.app.StatusBarManager
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.drawable.Icon as AndroidIcon
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -77,7 +74,6 @@ private val CopyIcon = icon(
     "M16,1L4,1c-1.1,0 -2,0.9 -2,2l0,14l2,0L4,3l12,0L16,1zM19,5L8,5c-1.1,0 -2,0.9 -2,2l0,14c0,1.1 0.9,2 2,2l11,0c1.1,0 2,-0.9 2,-2L21,7c0,-1.1 -0.9,-2 -2,-2zM19,21L8,21L8,7l11,0l0,14z"
 )
 private val CheckIcon = icon("check", "M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z")
-private val AddIcon = icon("add", "M19,13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z")
 private val PowerIcon = icon(
     "power",
     "M13,3h-2v10h2V3zM17.83,5.17l-1.42,1.42C17.99,7.86 19,9.81 19,12c0,3.87 -3.13,7 -7,7s-7,-3.13 -7,-7c0,-2.19 1.01,-4.14 2.58,-5.42L6.17,5.17C4.23,6.82 3,9.26 3,12c0,4.97 4.03,9 9,9s9,-4.03 9,-9c0,-2.74 -1.23,-5.18 -3.17,-6.83z"
@@ -267,35 +263,8 @@ fun HomeScreen(onUnpaired: () -> Unit) {
 
             Spacer(Modifier.weight(1f))
 
-            // Bottom: add the Quick Settings tile (left), forget this laptop (right, red).
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom
-            ) {
-                RoundIconButton(
-                    icon = AddIcon,
-                    description = "Add the Send clipboard tile to Quick Settings",
-                    label = "Add tile",
-                    container = MaterialTheme.colorScheme.secondaryContainer,
-                    content = MaterialTheme.colorScheme.onSecondaryContainer,
-                    size = 56.dp
-                ) {
-                    val sbm = context.getSystemService(StatusBarManager::class.java)
-                    sbm.requestAddTileService(
-                        ComponentName(context, SendTileService::class.java),
-                        "Send clipboard",
-                        AndroidIcon.createWithResource(context, R.drawable.ic_tile),
-                        context.mainExecutor
-                    ) { result ->
-                        note = when (result) {
-                            StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "Tile added."
-                            StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "The tile is already there."
-                            StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> "Tile not added."
-                            else -> "Could not add the tile."
-                        }
-                    }
-                }
+            // Bottom: forget this laptop (red).
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 RoundIconButton(
                     icon = PowerIcon,
                     description = "Forget this laptop",

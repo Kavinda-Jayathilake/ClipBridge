@@ -33,6 +33,17 @@ object Store {
         Trust.expectedName = value
     }
 
+    // The "welcome" screen is shown only once. This flag lives in its own file so that
+    // Forget / clear() above does not erase it.
+    private fun uiPrefs(c: Context) =
+        c.getSharedPreferences("clipbridge_ui", Context.MODE_PRIVATE)
+
+    fun welcomed(c: Context): Boolean = uiPrefs(c).getBoolean("welcomed", false)
+
+    fun setWelcomed(c: Context) {
+        uiPrefs(c).edit().putBoolean("welcomed", true).apply()
+    }
+
     fun serverName(c: Context): String? = prefs(c).getString("name", null)
 
     fun ca(c: Context): String? = prefs(c).getString("ca", null)

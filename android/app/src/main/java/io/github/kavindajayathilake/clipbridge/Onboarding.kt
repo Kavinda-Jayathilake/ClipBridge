@@ -1,5 +1,8 @@
 package io.github.kavindajayathilake.clipbridge
 
+import android.app.StatusBarManager
+import android.content.ComponentName
+import android.graphics.drawable.Icon as AndroidIcon
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -62,17 +65,22 @@ private val FieldShape = RoundedCornerShape(16.dp)
 /**
  * The step-by-step guide shown until the tablet is paired.
  *
- * 1 Welcome, 2 Find your laptop, 3 Check the laptop's certificate, 4 Pairing code.
- * When pairing worked, onPaired() takes the user to the home screen.
+ * 1 Welcome (only the very first time the app is opened; it also adds the Send tile),
+ * 2 Find your laptop, 3 Check the laptop's certificate, 4 Pairing code.
+ * After the last step onPaired() opens the home screen.
  */
 @Composable
 fun OnboardingFlow(onPaired: () -> Unit) {
-    var step by rememberSaveable { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    // The welcome page is for the first app start only; later (after Forget) start at "find your laptop".
+    val firstStep = remember { if (Store.welcomed(context)) 1 else 0 }
+    var step by rememberSaveable { mutableIntStateOf(firstStep) }
     var manual by rememberSaveable { mutableStateOf(false) }
     var address by rememberSaveable { mutableStateOf("") }
     var hostName by rememberSaveable { mutableStateOf("") }
 
-    BackHandler(enabled = step > 0 || manual) {
+    // Back works until the tablet is paired; after that there is nothing to go back to.
+    BackHandler(enabled = step in (firstStep + 1)..3 || manual) {
         if (manual) manual = false else step -= 1
     }
 
@@ -86,7 +94,10 @@ fun OnboardingFlow(onPaired: () -> Unit) {
             },
             onBack = { manual = false }
         )
-        step == 0 -> WelcomeStep(onNext = { step = 1 })
+        step == 0 -> WelcomeStep(onNext = {
+            Store.setWelcomed(context)
+            step = 1
+        })
         step == 1 -> FindLaptopStep(
             onPicked = { l ->
                 address = "https://${l.host}:${l.port}"
@@ -94,7 +105,7 @@ fun OnboardingFlow(onPaired: () -> Unit) {
                 step = 2
             },
             onManual = { manual = true },
-            onBack = { step = 0 }
+            onBack = if (firstStep == 0) ({ step = 0 }) else null
         )
         step == 2 -> VerifyStep(address = address, onTrusted = { step = 3 }, onBack = { step = 1 })
         else -> CodeStep(
@@ -153,6 +164,23 @@ private fun StepFrame(
 
 @Composable
 private fun WelcomeStep(onNext: () -> Unit) {
+    val context = LocalContext.current
+
+    // Ask Android to add the "Send clipboard" tile, then go on whatever the answer is.
+    fun addTileAndContinue() {
+        try {
+            val sbm = context.getSystemService(StatusBarManager::class.java)
+            sbm.requestAddTileService(
+                ComponentName(context, SendTileService::class.java),
+                "Send clipboard",
+                AndroidIcon.createWithResource(context, R.drawable.ic_tile),
+                context.mainExecutor
+            ) { _ -> onNext() }
+        } catch (e: Exception) {
+            onNext()
+        }
+    }
+
     StepFrame(
         step = 1,
         content = {
@@ -175,15 +203,36 @@ private fun WelcomeStep(onNext: () -> Unit) {
                     "Text and pictures, over your own Wi-Fi, with nothing sent to the internet.",
                 style = MaterialTheme.typography.bodyLarge
             )
-            Spacer(Modifier.height(16.dp))
-            Text(
-                "Setting up takes about two minutes. You will need your laptop next to you.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Spacer(Modifier.height(24.dp))
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("A \"Send clipboard\" tile", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "When you tap Get started, Android asks to add this tile to your quick " +
+                            "panel. To send something to your laptop, copy it and tap the tile.",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "It is added at the end of the panel. Swipe down from the top of the " +
+                            "screen, press and hold the tile, and drag it to the first page so " +
+                            "it is easy to reach.",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                }
+            }
         },
         buttons = {
-            Button(onClick = onNext, modifier = Modifier.fillMaxWidth()) { Text("Get started") }
+            Button(onClick = { addTileAndContinue() }, modifier = Modifier.fillMaxWidth()) {
+                Text("Get started")
+            }
         }
     )
 }
@@ -192,7 +241,7 @@ private fun WelcomeStep(onNext: () -> Unit) {
 private fun FindLaptopStep(
     onPicked: (Laptop) -> Unit,
     onManual: () -> Unit,
-    onBack: () -> Unit
+    onBack: (() -> Unit)?
 ) {
     val context = LocalContext.current
     var round by rememberSaveable { mutableIntStateOf(0) }
@@ -290,7 +339,9 @@ private fun FindLaptopStep(
                 TextButton(onClick = onManual, modifier = Modifier.fillMaxWidth()) {
                     Text("Can't find it? Type the address myself")
                 }
-                TextButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back") }
+                if (onBack != null) {
+                    TextButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back") }
+                }
             }
         }
     )
