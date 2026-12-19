@@ -205,33 +205,56 @@ private fun WelcomeStep(onNext: () -> Unit) {
             )
             Spacer(Modifier.height(24.dp))
             Card(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.secondaryContainer
                 ),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(16.dp)) {
-                    Text("A \"Send clipboard\" tile", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        // A small picture of the tile, like it will look in the quick panel.
+                        Box(
+                            Modifier
+                                .size(56.dp)
+                                .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "⇄",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                        Spacer(Modifier.size(16.dp))
+                        Column {
+                            Text("Send clipboard", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Copy something, tap this tile, and it goes to your laptop.",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
                     Text(
-                        "When you tap Get started, Android asks to add this tile to your quick " +
-                            "panel. To send something to your laptop, copy it and tap the tile.",
-                        style = MaterialTheme.typography.bodyLarge
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "It is added at the end of the panel. Swipe down from the top of the " +
-                            "screen, press and hold the tile, and drag it to the first page so " +
-                            "it is easy to reach.",
-                        style = MaterialTheme.typography.bodyLarge
+                        "Tip: after it is added, drag it to the first page of the quick panel.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f)
                     )
                 }
             }
         },
         buttons = {
-            Button(onClick = { addTileAndContinue() }, modifier = Modifier.fillMaxWidth()) {
-                Text("Get started")
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    "Android will ask to add the tile. Tap Add.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = { addTileAndContinue() }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Get started")
+                }
             }
         }
     )
