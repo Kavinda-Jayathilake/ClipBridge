@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Two arrows going opposite ways: what ClipBridge does. Kept inside the 66x66 safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M33,42.5 H62 V47.5 H33 Z M60,35 L76,45 L60,55 Z M75,60.5 H46 V65.5 H75 Z M48,53 L32,63 L48,73 Z" />
+</vector>
