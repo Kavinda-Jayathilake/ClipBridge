@@ -56,18 +56,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private const val TOTAL_STEPS = 5
+private const val TOTAL_STEPS = 4
 private val FieldShape = RoundedCornerShape(16.dp)
 
 /**
  * The step-by-step guide shown until the tablet is paired.
  *
  * 1 Welcome, 2 Find your laptop, 3 Check the laptop's certificate, 4 Pairing code.
- * Step 5 (allow notifications, add the tile) is still the old screen, which
- * shows up once pairing worked.
+ * When pairing worked, onPaired() takes the user to the home screen.
  */
 @Composable
-fun OnboardingFlow() {
+fun OnboardingFlow(onPaired: () -> Unit) {
     var step by rememberSaveable { mutableIntStateOf(0) }
     var manual by rememberSaveable { mutableStateOf(false) }
     var address by rememberSaveable { mutableStateOf("") }
@@ -98,13 +97,12 @@ fun OnboardingFlow() {
             onBack = { step = 0 }
         )
         step == 2 -> VerifyStep(address = address, onTrusted = { step = 3 }, onBack = { step = 1 })
-        step == 3 -> CodeStep(
+        else -> CodeStep(
             address = address,
             hostName = hostName,
-            onPaired = { step = 4 },
+            onPaired = onPaired,
             onBack = { step = 2 }
         )
-        else -> PairingScreen()
     }
 }
 

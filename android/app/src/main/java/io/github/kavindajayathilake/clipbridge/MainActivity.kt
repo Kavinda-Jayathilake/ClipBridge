@@ -5,18 +5,26 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import io.github.kavindajayathilake.clipbridge.theme.ClipBridgeTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // A tablet that is not paired yet gets the step-by-step guide.
-        val needsSetup = Store.token(this) == null
         setContent {
             ClipBridgeTheme {
                 Surface(Modifier.fillMaxSize()) {
-                    if (needsSetup) OnboardingFlow() else PairingScreen()
+                    // Not paired yet: the step-by-step guide. Paired: the home screen.
+                    var paired by remember { mutableStateOf(Store.token(this) != null) }
+                    if (paired) {
+                        HomeScreen(onUnpaired = { paired = false })
+                    } else {
+                        OnboardingFlow(onPaired = { paired = true })
+                    }
                 }
             }
         }
