@@ -4,6 +4,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import org.json.JSONObject
 import java.io.File
+import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 
 const val MAX_IMAGE_BYTES = 10L * 1024 * 1024
@@ -30,6 +31,10 @@ object Api {
         val c = open(server.trim().trimEnd('/') + "/api/v1/ca", "GET", pinned = false) as HttpsURLConnection
         try {
             c.sslSocketFactory = Trust.insecureContext().socketFactory
+            // The laptop's address may have changed since its certificate was made, so the
+            // address is not checked here. Nothing secret is sent, and the user checks the
+            // certificate's fingerprint afterwards, which is what proves it is the right laptop.
+            c.hostnameVerifier = HostnameVerifier { _, _ -> true }
             if (c.responseCode !in 200..299) throw Exception("Server answered HTTP ${c.responseCode}")
             val bytes = c.inputStream.use { it.readNBytes(20001) }
             if (bytes.size > 20000) throw Exception("Certificate is unexpectedly large")
