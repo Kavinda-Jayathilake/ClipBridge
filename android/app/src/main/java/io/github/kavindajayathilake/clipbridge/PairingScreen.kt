@@ -41,11 +41,11 @@ import android.graphics.drawable.Icon
 import kotlinx.coroutines.delay
 
 @Composable
-fun PairingScreen() {
+fun PairingScreen(initialAddress: String? = null, initialName: String = "") {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var token by remember { mutableStateOf(Store.token(context)) }
-    var address by remember { mutableStateOf(Store.server(context) ?: "https://") }
+    var address by remember { mutableStateOf(initialAddress ?: Store.server(context) ?: "https://") }
     var code by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     var latestText by remember { mutableStateOf<String?>(null) }
@@ -57,7 +57,7 @@ fun PairingScreen() {
     var trustedCa by remember { mutableStateOf(Store.ca(context)) }
     var pendingCa by remember { mutableStateOf<String?>(null) }
     var laptops by remember { mutableStateOf(listOf<Laptop>()) }
-    var verifyName by remember { mutableStateOf("") }
+    var verifyName by remember { mutableStateOf(initialName) }
 
     LaunchedEffect(token) {
         val intent = Intent(context, SyncService::class.java)
