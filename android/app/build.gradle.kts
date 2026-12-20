@@ -40,7 +40,7 @@ android {
     buildTypes {
         release {
             optimization {
-                enable = false
+                enable = true
             }
             if (signingProps.isNotEmpty()) signingConfig = signingConfigs.getByName("release")
         }

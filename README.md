@@ -22,7 +22,7 @@ Debian/Ubuntu/Kali packages. X11 and Debian-family support come next; see [the r
 ## Install on the laptop
 
 ```sh
-git clone https://github.com/Kavinda-Jayathilake/clipbridge.git
+git clone https://github.com/Kavinda-Jayathilake/ClipBridge.git
 cd clipbridge
 scripts/install.sh
 ```
