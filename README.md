@@ -42,7 +42,7 @@ Your laptop is already paired with itself. Copy some text and check `clipbridge 
 
 ## Install on the Android device
 
-1. Get the APK. Download [ClipBridge 0.10.0](https://github.com/Kavinda-Jayathilake/ClipBridge/releases) from the project's Releases page, or build it yourself (see below).
+1. Get the APK. Download `app-release.apk` from the project's [Releases page](https://github.com/Kavinda-Jayathilake/ClipBridge/releases), or build it yourself (see below).
    Android will ask you to allow installing from this source.
 2. Run `clipbridge start` on the laptop, then open the app. It guides you through four steps:
    1. **Welcome:** tapping *Get started* also adds the *Send clipboard* tile to your quick panel.
