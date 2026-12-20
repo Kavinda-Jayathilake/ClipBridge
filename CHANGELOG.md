@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.10.0] - 2026-12-20
+
+### Added
+- Laptop installer (`scripts/install.sh`) and uninstaller (`scripts/uninstall.sh`) for Arch and Fedora; they ask before using `sudo`
+- `clipbridge` command: start, stop, restart, status, logs, pair, autostart on/off
+- Android: step-by-step setup guide, simple home screen with a sync indicator, fixed teal theme, new launcher icon
+- Android: the "Send clipboard" tile is offered on the first start
+
+### Changed
+- Services are installed but no longer start at login (turn on with `clipbridge autostart on`)
+- Clipboard code split into `clip.py`, `backend_wayland.py` and `watch.py` (behaviour unchanged); `wlclip.py` removed
+- `clipbridge start` and `clipbridge pair` refresh the server certificate when the laptop's address has changed
+- Android: downloading the CA no longer fails when the laptop's address changed since the certificate was made
+- Unit files are templates filled in by the installer
+- Version 0.10.0 (versionCode 10)
+
+### Removed
+- Plans for a Windows port
+
 ## [0.9.0] - 2026-12-16
 
 ### Added

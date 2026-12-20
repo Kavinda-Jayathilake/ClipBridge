@@ -1,7 +1,7 @@
 # ClipBridge — Design
 
-**Version:** 0.9.0 (same number as the software; see `CHANGELOG.md`)  
-**Date:** 16 December 2026  
+**Version:** 0.10.0 (same number as the software; see `CHANGELOG.md`)  
+**Date:** 20 December 2026  
 **Repository status:** private
 
 > Guiding rule: *first do it, then do it right, then make it better.*
@@ -15,11 +15,11 @@
 
 I search on my Linux laptop but take my notes on an Android tablet, and both of them get their internet from my phone's hotspot. Every link or snippet I found on the laptop had to reach the tablet in some roundabout way, and the same in the other direction. ClipBridge fixes that: copy on one device, paste on the other, over the local network, with no cloud service involved.
 
-The longer-term goal is to make it useful for anyone with the same problem: any device on a local network, on any OS (Linux, Windows, Android), released later as an open-source project for friends.
+The longer-term goal is a tool that is useful to anyone with the same problem, released later as an open-source project under the MIT licence. ClipBridge is a personal project and its focus is **Linux laptops** (Arch and Fedora today, more distributions as far as practical) and **Android**. Other systems such as Windows and macOS are not planned; the clipboard code is split into backends (4.2) so that anyone who needs another system can add one themselves.
 
 ---
 
-## 2. Current scope (v0.9.0)
+## 2. Current scope (v0.10.0)
 
 | Included | Not included yet |
 |---|---|
@@ -33,15 +33,19 @@ The longer-term goal is to make it useful for anyone with the same problem: any 
 | WebSocket `Origin` and `Host` checks | A `Host` check on the plain HTTP endpoints |
 | TLS (HTTPS / WSS) with a private local certificate authority; the Android app trusts only that CA, confirmed by comparing a fingerprint at pairing | Pinning to one server certificate (the app pins the CA instead) |
 | Image limits: type check on the real bytes, size, pixel count and total storage | Rate limits on uploads |
-| Hyprland / Wayland laptop (wlroots compositors with `wl-clipboard`) | GNOME (the default Fedora and Ubuntu session), X11, Windows, macOS |
+| Wayland laptop with a wlroots compositor (Hyprland, Sway and others) and `wl-clipboard`; install script for Arch and Fedora | GNOME, X11 sessions, KDE Plasma 6.5 and newer; Debian, Ubuntu and Kali packages; Windows and macOS (not planned) |
 | The Android app finds the laptop by itself (mDNS) and finds it again when its address changes; manual address entry stays as a fallback | Discovery in the browser page and in the laptop clients; networks that filter multicast or isolate devices (section 8) |
-| systemd user services (start/stop/restart) | Settings file for the server (limits, port) |
+| systemd user services, controlled with the `clipbridge` command (start, stop, restart, status, logs, pair); not started at login unless the user turns that on | Settings file for the server (limits, port) |
+| Laptop installer and uninstaller (`scripts/install.sh`, `scripts/uninstall.sh`) that ask before they use `sudo` | Other package families |
+| Android app with a step-by-step setup guide and a simple home screen | Showing the history in the app |
 | Laptop client settings file (`client.json`) | |
 | Signed release APK for sideloading | A store listing; automatic updates |
 
 > **0.8.0:** the Android app (folder `android/`) is described in section 4.7. The server gained one public endpoint for the CA certificate (4.1, section 5); everything else on the server is unchanged.
 
 > **0.9.0:** the laptop announces itself on the local network and the Android app finds it by name (4.8). The certificate also lists the laptop's `.local` name, and the app checks that name, so a changed IP address no longer breaks trust or needs a new pairing. The app is now built as a signed release APK (4.9).
+
+> **0.10.0:** the laptop installs with one script and is controlled with one command (4.10); the clipboard code is split into backends (4.2); the Android app gets a step-by-step setup guide, a simple home screen, a fixed colour theme and its own icon (4.7). The plan to support Windows was dropped; the focus is Linux.
 
 ---
 
@@ -108,14 +112,18 @@ Android app (see 4.7): a foreground service keeps a WebSocket open and writes ea
   - Messages sent by clients after authentication are ignored; the channel is push-only.
   - A failed notification never fails the upload. Text uploads run in worker threads and image uploads in the async event loop; both notify only after their database transaction has committed.
 
-### 4.2 Laptop clients — `client/post.py`, `client/receive.py`, `client/register.py`, `client/wlclip.py`
+### 4.2 Laptop clients — `client/post.py`, `client/receive.py`, `client/register.py`, `client/watch.py` and the clipboard backends (`client/clip.py`, `client/backend_wayland.py`)
 All of them read their settings from `client/config.py`, which loads `~/.config/clipbridge/client.json` (server address, device ID, token). That file is created by `register.py` with owner-only permissions (`0600`, folder `0700`). A missing, empty or broken file is treated as "no settings yet" instead of crashing.
 
-**`wlclip.py` (the Wayland clipboard adapter, added in 0.7.0):** every call to `wl-paste` and `wl-copy` lives here, so a Windows or X11 adapter can replace it later without touching the rest. It lists the formats the clipboard offers, reads text or an image (never more than 10 MB), writes text or an image, converts images to PNG, and remembers which image bytes the receiver has just written.
+**Clipboard backends (since 0.10.0; `wlclip.py` was split in two):**
+- **`backend_wayland.py`** holds the five functions that talk to `wl-paste` and `wl-copy`: list the formats the clipboard offers, read text, read an image (never more than the limit it is given), write text, write an image.
+- **`clip.py`** chooses the backend and holds everything that does not depend on the system: the limits and type lists, `has_text`, `pick_image_type`, `to_png` (JPEG, WebP and GIF to PNG with Pillow) and the "just applied" marker that keeps the receiver's own writes from being sent back. The backend is chosen in this order: the environment variable `CLIPBRIDGE_BACKEND`, the key `backend` in `client.json`, the session (`XDG_SESSION_TYPE=x11` gives `x11`, `WAYLAND_DISPLAY` gives `wayland`, `DISPLAY` gives `x11`), and `wayland` as the default. Only the names in `KNOWN_BACKENDS` (`wayland`, `x11`) are accepted, so a setting cannot make the program import an arbitrary file. A backend that does not exist yet (`x11`) stops with a clear message.
+- **`watch.py`** starts the watcher for the chosen backend. On Wayland it replaces itself with `wl-paste --watch <python> post.py`. Other backends will get a watcher of their own; it stops with a clear message until then.
+- A new system is supported by adding `backend_<name>.py` with the same five functions, plus a watcher branch in `watch.py`.
 
 **`post.py`:**
-- Started by the `clipbridge-watcher` service (see 4.4), which runs `wl-paste --watch python <repo>/client/post.py` (no `--type`, so it reacts to every clipboard change, not just text).
-- Reads and discards what `wl-paste` pipes in, and asks the adapter what the clipboard offers:
+- Started by `watch.py`, which the `clipbridge-watcher` service runs (see 4.4); on Wayland that is `wl-paste --watch python <repo>/client/post.py` (no `--type`, so it reacts to every clipboard change, not just text). The sending logic is the function `send_current()`, so a watcher for another backend can call it directly instead of starting a process for every change.
+- Reads and discards what `wl-paste` pipes in, and asks `clip.py` what the clipboard offers:
   1. any plain text (`text/plain…`, or the X11 names `UTF8_STRING`, `STRING`, `TEXT`) → send the **text**;
   2. otherwise an image (PNG, then JPEG, WebP, GIF in that order of preference) → send the **image**, if it is 10 MB or smaller;
   3. anything else (file lists and so on) → ignore.
@@ -158,12 +166,13 @@ All of them read their settings from `client/config.py`, which loads `~/.config/
 - The history list is built as plain text (`textContent`, never `innerHTML`), so copied text that contains HTML or script cannot run inside the page.
 
 ### 4.4 Services — `systemd/`
+- The three files in `systemd/` are **templates**: they contain `@REPO@` where the repository's path goes. `scripts/install.sh` fills it in and writes the finished files to `~/.config/systemd/user/` (4.10).
 - `clipbridge-server.service` runs the FastAPI server with the venv's uvicorn on `0.0.0.0:8000` with `--ssl-keyfile` and `--ssl-certfile`; restarts on failure; `UMask=0077` so files it creates are private to the user. `ExecStartPre=-…/scripts/make-cert.sh` issues a fresh certificate for the laptop's current addresses on every start (the leading `-` means a certificate problem does not stop the server).
-- `clipbridge-watcher.service` runs `wl-paste --watch` with `client/post.py`; always restarts, so it recovers if it starts before the Wayland session is ready.
+- `clipbridge-watcher.service` runs `client/watch.py`; always restarts (after 3 seconds), so it recovers if it starts before the Wayland session is ready, and starts after the server.
 - `clipbridge-receiver.service` runs `client/receive.py` with the Python from `client/.venv`; always restarts, and starts after the server.
-- All three are user services (`systemctl --user ...`) installed from `~/.config/systemd/user/`, enabled at login.
-- Wayland variables are passed to systemd with `dbus-update-activation-environment` in the Hyprland config.
-- Manual control: `start`, `stop`, `restart`, `status`; logs with `journalctl --user -u <service> -f`.
+- All three are user services (`systemctl --user ...`). **Since 0.10.0 they are not enabled at login:** the installer leaves that off, because the user does not want background services running all day. `clipbridge start` and `clipbridge stop` turn ClipBridge on and off, and `clipbridge autostart on` enables the services at login for anyone who wants that.
+- Wayland variables: `clipbridge start` hands `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and `XDG_CURRENT_DESKTOP` from the terminal to the systemd user environment before it starts the services. With autostart the compositor must do it; on Hyprland `dbus-update-activation-environment` in the Hyprland config (`clipbridge autostart on` prints the line).
+- Control and logs: the `clipbridge` command (4.10); `clipbridge logs`, or `journalctl --user -u <service> -f`.
 
 ### 4.5 Security components (added in 0.6.0)
 - **`server/auth.py`:** the pairing and device logic. Tables `devices(device_id, device_name, token_hash, created_at, last_seen)` and `pairing_codes(code_hash, expires_at)` live in the same SQLite file as the items.
@@ -223,10 +232,13 @@ Kotlin with Jetpack Compose, in `android/`, package `io.github.kavindajayathilak
 
 | File | Job |
 |---|---|
-| `MainActivity.kt`, `PairingScreen.kt` | The single screen. Not paired: server address, **Fetch CA certificate**, fingerprint comparison with **They match: trust**, pairing code, **Pair**. Paired: status line, last message, **Fetch latest from laptop**, **Add 'Send clipboard' tile**, **Forget this device**. Since 0.9.0 the unpaired screen also has **Find laptops**: tapping a laptop in the list fills in its address and remembers its name for the certificate check (4.8). |
+| `MainActivity.kt` | Shows the setup guide until the tablet is paired, and the home screen afterwards. |
+| `Onboarding.kt` | The setup guide (since 0.10.0), one job per screen: **1 Welcome** (only the very first start; tapping **Get started** also asks Android to add the Send tile), **2 Find your laptop** (the list from mDNS, "Search again", or **Type the address myself**), **3 Is this your laptop?** (downloads the CA by itself and shows its fingerprint in four lines to compare with `clipbridge pair`; "Yes, they are the same" or "No, they are different", which stops), **4 Enter the pairing code** (six digits, errors shown under the box). |
+| `HomeScreen.kt` | The screen of a paired tablet (since 0.10.0): a dot (green while the sync is live, grey otherwise) and the laptop's IP address; a round **Fetch** button, then a round **Copy** button and the text; a red round **Forget** button that asks for confirmation. It starts the background service and asks for the notification permission. If the server no longer knows the tablet, the app returns to the guide. |
+| `theme/` | A fixed teal colour scheme in light and dark (it does not use the wallpaper colours); the colours are all in `Color.kt`. |
 | `Trust.kt` | Parses the CA (it must be a CA certificate), computes its fingerprint, and builds a TLS context that trusts **only** that CA. A second context that trusts anything exists only for downloading the public CA certificate. Since 0.9.0 it also checks that the server certificate lists the laptop's name (for example `Arch.local`) when the laptop was chosen from the discovery list. |
-| `Store.kt` | Server address, token, CA certificate and (since 0.9.0) the laptop's name in the app's private storage. `allowBackup` is off so they are not copied to a cloud backup. |
-| `Api.kt` | HTTPS calls: pair, forget, latest, send text, send image, download image, fetch CA. All use the pinned CA, except the CA download. |
+| `Store.kt` | Server address, token, CA certificate and (since 0.9.0) the laptop's name in the app's private storage. `allowBackup` is off so they are not copied to a cloud backup. Since 0.10.0 a "welcome already shown" flag lives in a separate preferences file, so **Forget** does not erase it. |
+| `Api.kt` | HTTPS calls: pair, forget, latest, send text, send image, download image, fetch CA. All use the pinned CA, except the CA download, which since 0.10.0 does not even check that the address matches the certificate (see Pairing and trust). |
 | `SyncClient.kt` | WebSocket loop with the pinned CA: token as the first message, `{"seq": n}` notifications, reconnect with backoff (1 s up to 15 s). Since 0.9.0 it reads the address again on every attempt and, after two failed attempts in a row, asks the service to look for the laptop's new address (4.8). |
 | `SyncService.kt` | Foreground service (type `remoteMessaging`, with a notification that opens the app). Applies each new item: text with `setPrimaryClip`; an image is downloaded to `cache/clip/` and put on the clipboard as a `content://` address from a `FileProvider`. Only the newest image file is kept. |
 | `SendTileService.kt`, `QuickSendActivity.kt` | The tile and the transparent activity. The activity is not exported. For an image it copies the bytes (at most 10 MB) into `cache/upload/`, computes the SHA-256, closes, uploads, and deletes the temporary file. |
@@ -234,15 +246,17 @@ Kotlin with Jetpack Compose, in `android/`, package `io.github.kavindajayathilak
 | `Discovery.kt` | (0.9.0) Browses `_clipbridge._tcp` with Android's `NsdManager`; finds a laptop by its name; saves a new address when the laptop moved. |
 
 **Pairing and trust:**
-1. The user enters the server address. The app downloads the CA's public certificate from `GET /api/v1/ca`. This is the only request made without verifying the server, and it carries no secret.
-2. The app shows the certificate's fingerprint. `server/pair.py` prints the same fingerprint on the laptop. Only if the user sees that they match does the user tap **They match: trust**.
-3. The app stores the CA and, from then on, trusts only it. **Pair** stays disabled until a CA is trusted. The pairing code and the token travel only over connections verified against that CA.
-4. **Forget this device** removes the device on the server and deletes the token and the CA from the app.
+1. The user picks the laptop from the list (or types its address). At step 3 the app downloads the CA's public certificate from `GET /api/v1/ca`. This is the only request made without verifying the server, and it carries no secret. Since 0.10.0 it does not check the address against the certificate either: the certificate lists the addresses the laptop had when the server started, and the address may have changed since (found 19 Dec 2026, see section 7). The fingerprint comparison is what proves it is the right laptop.
+2. The app shows the certificate's fingerprint. `clipbridge pair` prints the same fingerprint on the laptop. Only if the user sees that they match does the user tap **Yes, they are the same**; **No, they are different** stops with a warning.
+3. The app stores the CA and, from then on, trusts only it. The code screen can only be reached after a CA is trusted. The pairing code and the token travel only over connections verified against that CA, and, for a laptop chosen from the list, against its name (4.8).
+4. **Forget** (after a confirmation) removes the device on the server and deletes the token and the CA from the app, and the guide starts again at "Find your laptop".
 
 **Syncing:**
 - The first `seq` after connecting only records the current item, so starting the app never overwrites what was just copied (as in `receive.py`).
 - Text is written to the clipboard unless it equals the text the tile just sent. An image is downloaded and written unless its SHA-256 equals the image the tile just sent.
 - Permissions: internet, foreground service (remote messaging), notifications. Cleartext traffic is off; the network configuration trusts system CAs only, and the pinned CA is applied in code.
+
+**Look and feel (since 0.10.0):** a four-step guide, then one simple screen. The Send tile is added from the welcome screen, which shows only once. The launcher icon is two white arrows pointing opposite ways on teal, as an adaptive icon with a single-colour version for Android's themed icons (`res/drawable/ic_launcher_*.xml`). Icons inside the app are drawn from Material icon path data in `HomeScreen.kt`, so no icon library is needed (with R8 off it would make the APK much larger).
 
 ### 4.8 Discovery (added in 0.9.0)
 The app used to remember the laptop's IP address, and that address changes with every network. The laptop now announces itself and the app looks for it.
@@ -259,14 +273,33 @@ The app used to remember the laptop's IP address, and that address changes with 
 - **Signing:** the release APK is signed with a key made with `keytool` (RSA 4096, valid 10,000 days). The key (`clipbridge-release.jks`) and a `keystore.properties` file with its passwords live in `~/.config/clipbridge-signing/`, outside the repository. `android/app/build.gradle.kts` reads that file from the home folder; if it is missing, the release build is unsigned instead of failing with a secret in the repository.
 - **The key is the app's identity.** Android installs an update only if it is signed with the same key as the installed app. If the key is lost, everybody has to uninstall and pair again; if it leaks, someone else can publish "updates" that Android accepts. It must never be committed or shared, and a backup is kept off the laptop.
 - **Fingerprint of the signing certificate (SHA-256):** `d3f58e4496abae0abd56a46bfe7e310c69a2b88883e50b6c4a5a59f07bea3fdc`. Anyone can compare it with the output of `apksigner verify --print-certs app-release.apk`.
-- **Version:** `versionName` equals the software version (0.9.0). `versionCode` goes up by one at every release (9 for 0.9.0), because Android refuses to install a lower number over a higher one.
+- **Version:** `versionName` equals the software version (0.10.0). `versionCode` goes up by one at every release (10 for 0.10.0), because Android refuses to install a lower number over a higher one.
 - **Shrinking is off.** The Android Studio template of this Gradle plugin version sets `optimization { enable = true }` for release builds, which turns on R8 (renaming and shrinking of `androidx`, `kotlin` and `kotlinx` classes). The first release APK crashed when the screen opened (`IllegalAccessError` on a Kotlin coroutines class that R8 had renamed), while the debug build worked. The setting is now `optimization { enable = false }`. The older `isMinifyEnabled` switch has no effect with this plugin.
 - **Build:** `./gradlew assembleRelease` in `android/` gives `app/build/outputs/apk/release/app-release.apk`; check it with `apksigner verify --print-certs`.
 - **Installing:** the APK is installed by sideloading (Android asks the user to allow installing from this source). The debug build used during development has a different key, so it must be uninstalled first (use **Forget this device** before that).
 
+### 4.10 Installer and the `clipbridge` command (added in 0.10.0)
+Friends should not have to follow a list of commands, so the laptop side installs with one script and is controlled with one command.
+
+**`scripts/install.sh`** (run as a normal user; it refuses to run as root):
+1. Reads `/etc/os-release` (`ID` and `ID_LIKE`) to find the family, Arch or Fedora. Anything else stops with a plain message. It warns when the session is not Wayland or the desktop is GNOME, because the watcher cannot work there (section 8).
+2. Checks for `wl-paste`, `mkcert`, `python3`, `certutil` and `ip`, and prints the exact `sudo pacman -S --needed ...` or `sudo dnf install ...` for what is missing. It asks `[y/N]` before it runs anything with `sudo`; it never uses `sudo` silently.
+3. Builds `server/.venv` and `client/.venv` from the requirements files.
+4. Makes sure the mkcert CA is in the system trust store (it explains first and asks before `mkcert -install`), runs `scripts/make-cert.sh`, writes the three unit files from the templates (it stops if the repository path contains spaces or characters that systemd treats specially), reloads systemd and restarts the services that were already running. It does **not** enable anything at login.
+5. Waits for the server to answer, checks that the laptop trusts its certificate, pairs the laptop's own client automatically if `client.json` has no token yet (a pairing code is made with `server/auth.py` and handed to `client/register.py`), and links `~/.local/bin/clipbridge`. If the server was not running before, it is stopped again.
+6. Prints, in plain words, how to add a phone or tablet.
+It does only what is missing, so it can be run again at any time. For tests, `OS_RELEASE` and `CLIPBRIDGE_URL` replace the os-release file and the server address.
+
+**`scripts/clipbridge`** (linked as `clipbridge`): `start`, `stop`, `restart`, `status`, `logs`, `pair` (prints the pairing code and the CA fingerprint; it warns if ClipBridge is not running) and `autostart on|off`.
+
+**Stale certificate:** the server's certificate lists the addresses the laptop had when the server started, and `systemctl start` does nothing while the server is running. When the laptop's address changes (for example the Wi-Fi card reconnects), the running server therefore keeps a certificate without the new address. `clipbridge start` and `clipbridge pair` compare the certificate's addresses with the laptop's current IPv4 addresses and, if one is missing, say so and restart the server (about a second), which makes a new certificate. If nothing changed, nothing restarts.
+
+**`scripts/uninstall.sh`:** four plain yes/no questions (pressing Enter means No): the program parts (stop the services, remove the unit files, the `clipbridge` link and both virtual environments); the clipboard history, the images and the list of paired devices; the laptop client's settings and the certificates; and the mkcert CA (it asks twice). It never removes system packages or the repository, and it says honestly when something could not be removed.
+
 ---
 
-## 5. API (v0.9.0)
+
+## 5. API (v0.10.0)
 
 | Method | Path | Purpose | Auth | Response |
 |---|---|---|---|---|
@@ -291,6 +324,7 @@ The app used to remember the laptop's IP address, and that address changes with 
 - The `/api/v1/` prefix is kept so the API can change later without breaking old clients.
 - `GET /api/v1/ca` serves public data only. A new device cannot yet verify the server when it calls it, so its answer is checked by comparing the fingerprint with the one `pair.py` prints.
 - Discovery is not part of the HTTP API: the server announces itself over mDNS (4.8).
+- The API did not change in 0.10.0.
 
 ---
 
@@ -299,11 +333,11 @@ The app used to remember the laptop's IP address, and that address changes with 
 | Decision | Reason |
 |---|---|
 | Central server on the laptop | One place decides what the latest item is; simple for 2+ devices. |
-| Python + FastAPI | Quick to build, easy to read, runs on Linux and Windows. |
+| Python + FastAPI | Quick to build, easy to read, runs on Linux. |
 | Browser page instead of an Android app for now | Reaches a working result fast and avoids Android's background clipboard limits. |
 | Polling until 0.4.0 | Simplest thing that works; replaced by WebSockets in 0.5.0. |
 | `wl-paste --watch` for clipboard detection | Built into `wl-clipboard`; no custom Wayland code needed. |
-| Clipboard code kept in its own adapter (`client/wlclip.py`) | Other platforms (Windows, X11) can get their own adapter later without touching the rest. |
+| Clipboard code kept behind a backend (`clip.py` chooses, `backend_wayland.py` talks to `wl-clipboard`, `watch.py` starts the right watcher) | Another system gets support by adding one backend file and a watcher branch, without touching the rest. The split was checked by comparing old and new behaviour request by request. |
 | Latest item kept in memory until 0.3.0 | Smallest possible first version; replaced by SQLite in 0.4.0. |
 | Version history in `CHANGELOG.md`, reasons in `DESIGN.md` | Changelog says *what* changed; this file says *why*. |
 | One version number for software and design document | Avoids confusion; both are bumped together at each release. |
@@ -336,7 +370,7 @@ The app used to remember the laptop's IP address, and that address changes with 
 | A missing `Origin` is allowed | Non-browser clients such as `receive.py` send none; the token is still required. |
 | TLS with a private certificate authority (mkcert), its certificate installed on the tablet | Lets the browser really authenticate the server without warnings (a self-signed certificate that users click through proves nothing), and makes the page a secure context. |
 | HTTPS only; plain HTTP removed | No downgrade path, and tokens never travel unencrypted. |
-| The server certificate is re-issued on every server start | It must list the laptop's current IP addresses, which change with the hotspot; the tablet trusts the CA, not each certificate. |
+| The server certificate is re-issued on every server start | It must list the laptop's current IP addresses, which change with the hotspot; the tablet trusts the CA, not each certificate. Since 0.10.0 `clipbridge start` and `clipbridge pair` also restart a running server when its certificate misses a current address. |
 | The CA's private key stays on the laptop, outside the repository | Whoever holds it can impersonate any site to devices that trust the CA. |
 | CA certificate copied to the tablet over the local network, then its fingerprint is compared | The copy channel is not authenticated; the fingerprint check detects tampering. |
 | Laptop client settings in `~/.config/clipbridge/client.json` (mode 0600) | Removes the hard-coded address and gives the token one private place. |
@@ -375,7 +409,20 @@ The app used to remember the laptop's IP address, and that address changes with 
 | The app searches for the laptop only after two failed connection attempts | No constant scanning or battery use, and a short network glitch does not trigger a search. |
 | An announcement is only a hint ("try this address") | Anyone on the network can announce anything; the pinned CA and the name check decide what the app accepts. |
 | Networks that filter multicast or isolate devices are documented, not worked around in code (for now) | They cannot be tested at the moment (no campus access), and USB tethering and the phone hotspot already work. The options are listed in section 8 and section 10. |
-| Windows clipboard adapter postponed | There is no Windows machine to test on, and untested clipboard code is not worth shipping. |
+| Windows and macOS are not planned (decided 19 Dec 2026) | One person cannot test them, and untested clipboard code is not worth shipping. A Windows backend with a watcher was started and dropped before anything was committed. The backends make it easy for someone else to add one. |
+| Linux support grows in this order: X11 and Debian, Ubuntu and Kali packages, then GNOME; KDE is not supported | Easiest first. KDE Plasma 6.5 and newer no longer lets `wl-paste --watch` see clipboard changes (KDE bug 513822, closed as intended), and `wl-clipboard` 2.2.1 speaks only the wlroots protocol. GNOME has no such protocol at all. |
+| One install script, and it asks before it uses `sudo` | Friends should not copy commands from a list, and nothing may change their system without a yes. |
+| The services are installed but not enabled at login | The author does not want background services running all day. `clipbridge start` and `stop` are enough, and `autostart on` exists for others. |
+| Unit files are templates filled in by the installer (`@REPO@`) | The repository can live in any folder, and no personal path is stored in it. |
+| The uninstaller asks four plain questions, and Enter means No | A person who does not know what a virtual environment is must still understand every question, and nothing is removed by accident. |
+| `start` and `pair` restart the server when its certificate misses an address | The laptop's Wi-Fi card reconnects and gets a new address; `start` used to do nothing while the server ran, and the app then refused the certificate. |
+| The CA download skips the address check | The certificate lists the old addresses. The download is public and carries no secret, and the fingerprint comparison proves the laptop. Pairing and syncing keep the strict check. |
+| A step-by-step guide on first use, then one simple home screen | One job per screen. The single screen that showed everything at once hid why a step failed (for example a failed certificate download below the Find laptops button). |
+| The welcome screen shows once, and adds the Send tile | The tile is the only way to send from the tablet, and a new user expects questions at the start. The earlier "add tile" button looked like an attach-file button. Later pairings start at "Find your laptop". |
+| Fixed teal colours instead of the wallpaper colours | One recognisable look on every device; all colours are in `theme/Color.kt`. |
+| **Forget** asks for confirmation | It ends the pairing. The button is red and sits next to the sync dot, where a stray tap could happen. |
+| Icons are drawn in code from Material path data | An icon library would make the APK much larger while R8 is off. |
+| MIT licence, personal project | Simple and permissive; others can adapt the code themselves, and the author promises no support for other systems. |
 | The release signing key and its passwords live outside the repository | A key in Git cannot be taken back, and it decides who can publish updates. |
 | R8 shrinking and renaming stay off | The default setting crashed the release build at startup. The code is open source and holds no secrets, so renaming gains nothing, and the size difference does not matter for sideloading. It can be revisited with keep rules. |
 
@@ -408,15 +455,20 @@ The app used to remember the laptop's IP address, and that address changes with 
 - **USB tethering (tested 16 Dec 2026):** laptop and tablet work together when the tablet shares its connection over USB. After `adb kill-server` the tablet switched tethering off; turning it on again restored it.
 - **Signed release build (tested 16 Dec 2026):** `apksigner verify --print-certs` shows the signing certificate `CN=Kavi Jay`. The first release APK crashed at start because of R8 (4.9); after shrinking was switched off the release APK installs on the tablet, starts and works, and is now used day to day.
 - **Fedora (tested 14 Dec 2026):** on a Fedora machine running Hyprland, `wl-paste --watch echo changed` prints `changed` on each copy, so the current watcher can work on wlroots compositors there. GNOME was not tested (see section 8).
+- **Installer and `clipbridge` command (tested 17–18 Dec 2026):** `scripts/install.sh` ran on the author's Arch laptop (all steps), and `clipbridge start`, `stop`, `status`, `pair` and `logs` work there; text and images sync with the tablet. The other paths were tested with stubbed `systemctl`, `mkcert` and `ip`, a fake os-release and an unprivileged user: Ubuntu refused, GNOME warned, the missing-package prompt answered yes and no on Arch and Fedora, the virtual environments built, the CA installed or not, the unit files generated, nothing enabled, the server stopped again only if it had not been running, a repository path with a space refused, laptop pairing (new, already paired, refused with `401`). **It has not been run on a real Fedora machine yet.**
+- **Uninstaller (tested with the same stubs):** all yes, all Enter (nothing removed), some yes, a removal that fails (reported as failed, not as removed), no input at all.
+- **Clipboard backend split (tested 18–19 Dec 2026):** with fake `wl-paste`, `wl-copy` and a fake server, the old and the new code sent identical requests in six cases (text, whitespace-only text, a PNG, an image over 10 MB, an empty clipboard, an image the receiver had just written), and the receiver behaved identically in six steps (first contact, new text, same text, JPEG converted to PNG, image already on the clipboard, same `seq`). Backend selection gave the expected result for the environment variable, the settings file, the session type and an unknown name (refused). On the author's Arch laptop, sync with the tablet works as before.
+- **Android guide, home screen and tile (tested 19–20 Dec 2026, Galaxy Tab S9 FE):** the four steps (list, certificate fingerprint, code), the home screen with the sync dot, Fetch and Copy, Forget with its confirmation, and the tile added from the welcome screen all work. The launcher icon and the 0.10.0 APK were made afterwards.
+- **Stale certificate (found 19 Dec 2026):** after the laptop's Wi-Fi card reconnected the laptop had a new address, 192.168.203.37, and the certificate still listed only the old one, 192.168.203.4 (`openssl x509 -noout -ext subjectAltName`). The app's CA download failed with "Hostname 192.168.203.37 not verified" and the certificate's names. `clipbridge restart` fixed it; `clipbridge start` did nothing because the server was running. Both fixes (4.7, 4.10) were tested with stub programs and a real self-made certificate; a test with a real Wi-Fi reconnect is still open.
 - **Testing pitfall found (11 Dec 2026):** Android Studio's device mirroring synchronises the clipboard to the laptop and made it look as if the tablet sent text without the tile. The server log showed every POST coming from `127.0.0.1` (the laptop watcher). Turn that setting off, or unplug the cable, when testing.
 
 ---
 
-## 8. Known limitations and risks (v0.9.0)
+## 8. Known limitations and risks (v0.10.0)
 
 - **Every paired device has full access.** It can read all 50 history items (text and images) and put content into the laptop clipboard. There are no per-device permissions.
 - **Tokens never expire or rotate.** A lost device must be removed by hand (`devices.py remove`).
-- **The certificate lists the IP addresses the laptop had when the server started.** If the laptop joins a network after the server started, the browser page and an app paired by typing an address will refuse the certificate until `systemctl --user restart clipbridge-server` re-issues it. An app paired by choosing the laptop from the list checks the name `<host>.local` instead and is not affected.
+- **The certificate lists the IP addresses the laptop had when the server started.** `clipbridge start` and `clipbridge pair` refresh it when an address is missing (4.10), but a server that keeps running after the address changed still has the old one until one of them is run (or `clipbridge restart`). The browser page and an app paired by typing an address refuse it in the meantime. An app paired by choosing the laptop from the list checks the name `<host>.local` instead and is not affected.
 - **The browser page's pairing belongs to the address it was made at.** If the laptop's IP changes, the browser treats the new address as a new site and has to pair again. The Android app does not have this problem when the laptop was chosen from the list (4.8).
 - **The certificate authority's private key is the most sensitive file in the project.** The tablet and the laptop trust anything it signs. It must stay on the laptop, must not be backed up to cloud storage and must not be committed. Android shows a standing "network may be monitored" notice for any user-installed CA; the Android app does not need the CA to be installed, so the notice is only relevant if the browser page is used too.
 - **The pairing endpoint is reachable by anyone who can reach the server.** It is protected by the code, the 2-minute lifetime and the 5-attempt limit. A hostile device can burn a code (5 wrong guesses wipe it), which only costs the user a new code.
@@ -429,8 +481,11 @@ The app used to remember the laptop's IP address, and that address changes with 
 - **Text wins over image.** If a copy offers both (some spreadsheet or office copies), only the text is sent.
 - **Copy image on the tablet depends on the browser.** It needs HTTPS and a tap, and it may be refused; the page then asks the user to long-press the image. Pasting an image into the page works only where the keyboard passes the image on.
 - **Re-running `register.py` on the laptop** creates a new device record and leaves the old one; remove it with `devices.py`.
-- **The server listens on all network interfaces** and starts at every login. Only paired devices get data, but the pairing endpoint stays reachable.
-- **The laptop client needs a Wayland compositor with the wlroots data-control protocol** (Hyprland, Sway and others) and `wl-clipboard`. The default Fedora and Ubuntu desktops use GNOME, which does not offer that protocol, so `wl-paste --watch` does not work there; an X11 adapter or a GNOME Shell extension would be needed. KDE depends on the version. There is no Windows or macOS client yet.
+- **The server listens on all network interfaces.** It runs only after `clipbridge start`, or at login if the user turned autostart on. Only paired devices get data, but the pairing endpoint stays reachable while it runs.
+- **The laptop client needs a Wayland compositor with the wlroots data-control protocol** (Hyprland, Sway and others) and `wl-clipboard`. The default Fedora and Ubuntu desktops use GNOME, which does not offer that protocol, so `wl-paste --watch` does not work there; an X11 backend or another way is needed (next on the roadmap). KDE Plasma 6.5 and newer is not supported (section 6). Windows and macOS are not planned.
+- **The installer knows only Arch and Fedora,** and has been run on a real machine only on Arch. The Fedora path was tested with stub programs; a real Fedora run (with Hyprland) is still open.
+- **The installer and the unit files assume the repository path has no spaces or special characters,** and stop with a message otherwise.
+- **If the laptop's network address changes while ClipBridge runs,** a tablet paired from the list finds the laptop again by name, but the certificate is only refreshed when the user runs `clipbridge start` or `clipbridge pair` (see the first item above).
 - **If the laptop sleeps or the server stops, syncing pauses.** Clients reconnect automatically and pick up the latest item, but intermediate items are not replayed (they remain visible in the history list).
 - **Networks that isolate devices or filter multicast are not supported yet.** Some campus and public Wi-Fi networks stop wireless devices from talking to each other (client isolation) or drop multicast, which also stops mDNS. This was researched but could not be tested on the campus network. Today's ways around it are the manual address (when only multicast is filtered), the phone hotspot, and USB tethering from the tablet (tested). Untested options: an overlay network such as Tailscale or ZeroTier (both devices connect outwards and relay if a direct path is blocked), or a relay of ClipBridge's own (a large design change: a server on the internet and end-to-end encryption). The app does not yet explain a failed connection in terms of isolation.
 - **Sending from the tablet still needs a tap.** The user pastes into the box or chooses an image, then taps Send. Over HTTPS a "paste from clipboard" button is now technically possible but not built yet; the Android app (0.8.0) will make it one tap from any screen, but it cannot be fully automatic (see 4.7).
@@ -466,9 +521,11 @@ Each step ends with a working system, a new version number, and a new `CHANGELOG
 | 0.7.0 ✅ | Images | Done: PNG, JPEG, WebP and GIF both ways; size, pixel and total limits; streaming upload; file cleanup; PNG conversion for the laptop clipboard; tablet shows, sends and copies images. |
 | 0.8.0 ✅ | Android app (Kotlin) | Done: pairing with fingerprint-confirmed CA trust, foreground service that receives text and images, tile that sends them, app adds its own tile, notification, `GET /api/v1/ca` on the server. |
 | 0.9.0 ✅ | Discovery and a signed APK | Done: mDNS announcement and "Find laptops", certificate with the `.local` name and the app's name check, automatic address refresh, `ca.pem` copied by `make-cert.sh`, signed release APK. Moved out: the Windows adapter (postponed) and the workaround for isolated networks (researched, see section 8). |
-| 0.10.0 | Other Linux desktops | Fedora and Ubuntu (GNOME): an X11 or other adapter next to `wlclip.py`; test on the phone. |
+| 0.10.0 ✅ | Easy install and a friendlier app | Done: install script, uninstaller and `clipbridge` command for Arch and Fedora; services not enabled at login; clipboard code split into backends; certificate refresh on `start` and `pair`; Android setup guide, home screen, fixed theme, icon; Windows dropped. Moved out: a run on a real Fedora machine, and the test on a phone. |
+| 0.11.0 | X11 and Debian, Ubuntu, Kali | An X11 backend (`xclip`, polling the clipboard) and its watcher; an `apt` branch in the installer; test with a nested X server on Arch and then on a real Debian-family system. |
+| 0.12.0 | GNOME | A first, smaller step: receiving works and the laptop sends with a command (`clipbridge send`); automatic sending needs more research. Test in a virtual machine. |
 | 1.0.0 | Public release | README, licence, install and APK instructions, check that no secrets are committed, then make the repository public. |
-| Later | Cross-platform and hard networks | Windows adapter; networks that isolate devices (overlay network or relay). |
+| Later | Hard networks | Networks that isolate devices (overlay network or relay). Other systems (Windows, macOS) only as someone else's contribution. |
 
 ---
 
@@ -479,16 +536,18 @@ Each step ends with a working system, a new version number, and a new `CHANGELOG
 - Should tokens expire or rotate, and should the server show a device list through the page?
 - ~~How should the Android app trust the server?~~ Answered in 0.8.0: it pins the CA received during pairing and confirmed by fingerprint (4.7).
 - ~~How can the certificate stay valid when the laptop's IP changes without restarting the server?~~ Answered in 0.9.0 for the app: the certificate lists `<host>.local` and the app checks that name (4.8). The browser page still depends on the IP list.
-- Which licence for the public release?
+- ~~Which licence for the public release?~~ Answered in 0.10.0: the MIT licence.
 - How should the project handle networks that isolate clients or filter multicast (overlay network such as Tailscale, a relay, or only a clear error message)? It needs a test on the campus network first.
-- How can GNOME on Fedora and Ubuntu be supported (X11 adapter through `xclip`, a GNOME Shell extension, or something else), and what do friends actually run?
+- How can GNOME on Fedora and Ubuntu be supported (X11 backend through `xclip` where the session allows it, a GNOME Shell extension, or a manual `clipbridge send`), and what do friends actually run?
+- Should the app have a small help button on the home screen that shows how to find the Send tile again? The welcome screen shows it only once.
+- Should the installer offer a Kali, Debian or Ubuntu path, and does Kali ship `mkcert` (not yet checked)?
 - Should the server announce only the addresses of real network interfaces, not virtual ones?
 - Should users be able to exclude certain content or apps from syncing?
 - Should history be browsable from the laptop too, and should there be a way to delete items or clear history?
 - Should the plain HTTP endpoints also check the `Host` header, and should the data endpoints (especially image uploads) be rate-limited?
 - Should the tablet page get a "Paste & send" button that reads the tablet clipboard (text or image) with one tap?
 - Could the laptop clipboard offer an image in several formats (PNG and the original) with a tool that can set more than one type?
-- How should the project be packaged so that friends on other systems can set up the server and the CA without manual steps?
+- ~~How should the project be packaged so that friends on other systems can set up the server and the CA without manual steps?~~ Answered in 0.10.0 for Arch and Fedora: `scripts/install.sh` (4.10). Other families follow with the backends.
 - Does the foreground service survive battery optimisation and Doze for a full day on the tablet?
 - Should the app's token and CA be encrypted with the Android Keystore?
 - Should the pairing QR code carry the server address and the CA fingerprint, so nothing has to be typed or compared by eye?
@@ -497,6 +556,17 @@ Each step ends with a working system, a new version number, and a new `CHANGELOG
 ---
 
 ## 11. Change record
+
+### 0.10.0 — 20 Dec 2026
+- **Decision changed:** who the project is for and how it is installed (was: "any OS, including Windows", and a manual setup of services and certificates).
+- **Previous decision:** the goal was a tool for any device on any OS (Linux, Windows, Android), with a Windows adapter postponed; the laptop was set up by hand (virtual environments, unit files copied by hand, certificates made by a separate script, services enabled at login); the Android app was one screen with every button on it.
+- **New decision:** ClipBridge is a personal, MIT-licensed project that focuses on Linux (Arch and Fedora now, more distributions as far as practical) and Android. Windows and macOS are not planned. The laptop installs with `scripts/install.sh` and is controlled with `clipbridge`; the services are not started at login. The clipboard code is split into backends. The app has a four-step guide, a simple home screen, a fixed theme and an icon.
+- **Reason:** a Windows port could not be justified for one person (no support, a full second stack) and cost time that the Linux side needed. Friends who try ClipBridge should not need to know what a virtual environment, a unit file or a certificate authority is. The single app screen hid why steps failed.
+- **Impact:** new `scripts/install.sh`, `scripts/uninstall.sh`, `scripts/clipbridge`; `systemd/*.service` are now templates; `scripts/make-cert.sh` uses `uname -n`; `client/wlclip.py` is replaced by `client/clip.py`, `client/backend_wayland.py` and `client/watch.py`; `client/post.py` has `send_current()`; `client/receive.py` uses `clip`. In the app: new `Onboarding.kt`, `HomeScreen.kt`, `theme/`, icon files; `MainActivity.kt`, `Store.kt` and `Api.kt` changed; `PairingScreen.kt` removed; `versionCode` 10, `versionName` 0.10.0. No server, database, token or API changes.
+- **Compatibility:** existing pairings keep working. On an existing laptop, run `scripts/install.sh` once (it rewrites the unit files and does not enable anything at login; run `clipbridge autostart off` if you had enabled the services before and no longer want that). The old `wlclip.py` must be removed with `git rm`. Update the APK with the same signing key; no new pairing is needed.
+- **Not done (moved):** the X11 backend and Debian-family installer (0.11.0), GNOME (0.12.0), a run of the installer on a real Fedora machine, the phone test, a test with a real Wi-Fi reconnect, the README, the licence file and the check for secrets before the repository is made public (1.0.0).
+- **Dropped:** the Windows clipboard backend (started and removed on 19 Dec 2026 before it was committed).
+- **Status:** implemented.
 
 ### 0.9.0 — 16 Dec 2026
 - **Decision changed:** how the app knows where the laptop is, and how it checks the laptop's certificate (was: the app remembers one IP address and checks the certificate against it).

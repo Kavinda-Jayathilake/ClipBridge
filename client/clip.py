@@ -1,7 +1,7 @@
 """Clipboard access for ClipBridge.
 
 The parts that talk to the system live in a backend file (backend_wayland.py,
-later backend_x11.py and backend_windows.py). This file picks the backend and
+later backend_x11.py). This file picks the backend and
 holds everything that does not depend on the system.
 """
 import hashlib
@@ -9,7 +9,6 @@ import importlib
 import io
 import json
 import os
-import sys
 import time
 from pathlib import Path
 
@@ -20,7 +19,7 @@ TEXT_ATOMS = {"UTF8_STRING", "STRING", "TEXT"}                          # names 
 APPLIED_PATH = Path.home() / ".cache" / "clipbridge" / "applied.json"
 APPLIED_TTL = 60    # seconds
 
-KNOWN_BACKENDS = ("wayland", "x11", "windows")
+KNOWN_BACKENDS = ("wayland", "x11")
 
 
 def _choose_backend():
@@ -34,8 +33,6 @@ def _choose_backend():
             name = ""
     if name:
         return name
-    if sys.platform == "win32":
-        return "windows"
     if os.environ.get("XDG_SESSION_TYPE", "").lower() == "x11":
         return "x11"
     if os.environ.get("WAYLAND_DISPLAY"):
